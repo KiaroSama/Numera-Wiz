@@ -43,14 +43,12 @@ pub(super) enum UiIcon {
     SpeakerSimpleSlash,
     ArrowsOutSimple,
     List,
-    // Monitors / Transport (17)
+    // Monitors / Transport (15)
     Marker,
     MarkInBrace,
     MarkOutBrace,
     GoToIn,
     GoToOut,
-    PreviousEdit,
-    NextEdit,
     SkipBack,
     SkipForward,
     Play,
@@ -82,7 +80,7 @@ pub(super) enum UiIcon {
 
 impl UiIcon {
     #[cfg(test)]
-    pub(super) const ALL: [Self; 61] = [
+    pub(super) const ALL: [Self; 59] = [
         Self::SelectionArrow,
         Self::TrackSelectForward,
         Self::TrackSelectBackward,
@@ -116,8 +114,6 @@ impl UiIcon {
         Self::MarkOutBrace,
         Self::GoToIn,
         Self::GoToOut,
-        Self::PreviousEdit,
-        Self::NextEdit,
         Self::SkipBack,
         Self::SkipForward,
         Self::Play,
@@ -193,8 +189,6 @@ impl UiIcon {
             Self::MarkOutBrace => include_str!("../../../assets/icons/mark-out-brace.svg"),
             Self::GoToIn => include_str!("../../../assets/icons/go-to-in.svg"),
             Self::GoToOut => include_str!("../../../assets/icons/go-to-out.svg"),
-            Self::PreviousEdit => include_str!("../../../assets/icons/previous-edit.svg"),
-            Self::NextEdit => include_str!("../../../assets/icons/next-edit.svg"),
             Self::SkipBack => include_str!("../../../assets/icons/skip-back.svg"),
             Self::SkipForward => include_str!("../../../assets/icons/skip-forward.svg"),
             Self::Play => include_str!("../../../assets/icons/play.svg"),
@@ -259,8 +253,6 @@ impl UiIcon {
             Self::MarkOutBrace => "mark-out-brace",
             Self::GoToIn => "go-to-in",
             Self::GoToOut => "go-to-out",
-            Self::PreviousEdit => "previous-edit",
-            Self::NextEdit => "next-edit",
             Self::SkipBack => "skip-back",
             Self::SkipForward => "skip-forward",
             Self::Play => "play",

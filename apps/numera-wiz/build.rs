@@ -9,6 +9,10 @@ fn main() {
         for bin in ["Numera-Wiz", "Numera-Wiz-cli"] {
             println!("cargo:rustc-link-arg-bin={bin}=/STACK:8388608");
         }
+        println!("cargo:rustc-link-arg-bin=Numera-Wiz=/EXPORT:NvOptimusEnablement,DATA");
+        println!(
+            "cargo:rustc-link-arg-bin=Numera-Wiz=/EXPORT:AmdPowerXpressRequestHighPerformance,DATA"
+        );
         #[cfg(windows)]
         embed_windows_icon(&target);
     }

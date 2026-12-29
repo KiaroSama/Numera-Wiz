@@ -118,3 +118,29 @@ pub fn send_window_to_bottom_work_area(hwnd_raw: isize) {
 
 #[cfg(not(windows))]
 pub fn send_window_to_bottom_work_area(_hwnd_raw: isize) {}
+
+/// Display a native Windows error dialog when interactive startup fails before a UI frame exists.
+#[cfg(windows)]
+pub fn show_error_dialog(title: &str, message: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    let title_w: Vec<u16> = OsStr::new(title).encode_wide().chain(Some(0)).collect();
+    let msg_w: Vec<u16> = OsStr::new(message).encode_wide().chain(Some(0)).collect();
+    #[expect(
+        unsafe_code,
+        reason = "Audited Win32 MessageBoxW call with null owner and null-terminated UTF-16 stack buffers."
+    )]
+    unsafe {
+        let _ = MessageBoxW(
+            std::ptr::null_mut(),
+            msg_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_error_dialog(_title: &str, _message: &str) {}

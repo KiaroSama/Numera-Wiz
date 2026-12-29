@@ -15,7 +15,7 @@ use eframe::egui::{
 };
 use nw_domain::preferences::StudioPalette;
 
-pub(super) const TITLEBAR_HEIGHT: f32 = 38.0;
+pub(super) const TITLEBAR_HEIGHT: f32 = 36.0;
 
 pub(super) fn inline_menu_button(
     ui: &mut egui::Ui,
@@ -23,10 +23,10 @@ pub(super) fn inline_menu_button(
     label: &str,
     on_open: impl FnOnce(),
     add_contents: impl FnOnce(&mut egui::Ui),
-) {
+) -> egui::Response {
     let btn = egui::containers::menu::MenuButton::new(
         egui::RichText::new(label)
-            .size(12.5)
+            .size(12.0)
             .family(FontFamily::Name("Regular".into()))
             .color(t.text),
     );
@@ -47,6 +47,7 @@ pub(super) fn inline_menu_button(
     });
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Menu: {label}")));
+    resp
 }
 
 fn header_icon_btn(
@@ -150,7 +151,7 @@ fn mode_tab(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label: &s
         t.text_faint
     };
     let font_id = FontId::new(
-        14.5,
+        13.5,
         FontFamily::Name(if active { "Medium" } else { "Regular" }.into()),
     );
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font_id, fg);

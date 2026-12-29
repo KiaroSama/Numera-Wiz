@@ -108,16 +108,21 @@ pub fn validate_pair(ffmpeg: &Path, ffprobe: &Path) -> Result<String> {
             "Both ffmpeg and ffprobe executables must exist at the selected path.",
         ));
     }
-    let out = Command::new(ffmpeg)
+    let mut ff_cmd = Command::new(ffmpeg);
+    ff_cmd
         .args(["-hide_banner", "-version"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| {
-            DomainError::new(
-                "COMPONENT_UNAVAILABLE",
-                format!("Failed to launch ffmpeg at {}: {e}", ffmpeg.display()),
-            )
-        })?;
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        ff_cmd.creation_flags(0x0800_0000);
+    }
+    let out = ff_cmd.output().map_err(|e| {
+        DomainError::new(
+            "COMPONENT_UNAVAILABLE",
+            format!("Failed to launch ffmpeg at {}: {e}", ffmpeg.display()),
+        )
+    })?;
     if !out.status.success() {
         return Err(DomainError::new(
             "COMPONENT_UNAVAILABLE",
@@ -127,16 +132,21 @@ pub fn validate_pair(ffmpeg: &Path, ffprobe: &Path) -> Result<String> {
             ),
         ));
     }
-    let probe_out = Command::new(ffprobe)
+    let mut fp_cmd = Command::new(ffprobe);
+    fp_cmd
         .args(["-hide_banner", "-version"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| {
-            DomainError::new(
-                "COMPONENT_UNAVAILABLE",
-                format!("Failed to launch ffprobe at {}: {e}", ffprobe.display()),
-            )
-        })?;
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        fp_cmd.creation_flags(0x0800_0000);
+    }
+    let probe_out = fp_cmd.output().map_err(|e| {
+        DomainError::new(
+            "COMPONENT_UNAVAILABLE",
+            format!("Failed to launch ffprobe at {}: {e}", ffprobe.display()),
+        )
+    })?;
     if !probe_out.status.success() {
         return Err(DomainError::new(
             "COMPONENT_UNAVAILABLE",

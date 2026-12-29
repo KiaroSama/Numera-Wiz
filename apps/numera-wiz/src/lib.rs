@@ -67,6 +67,9 @@ pub fn main_entry(entry: EntryKind) -> std::process::ExitCode {
             return std::process::ExitCode::from(6);
         }
     };
+    let headless_qa = std::env::var_os("NUMERA_WIZ_HEADLESS_WINDOW")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let is_gui_launch = entry == EntryKind::App && args.command.is_none();
     let status = match runtime.block_on(run(entry, args)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -79,6 +82,12 @@ pub fn main_entry(entry: EntryKind) -> std::process::ExitCode {
                 %error,
                 "Operation failed"
             );
+            if is_gui_launch && !headless_qa {
+                nw_platform::windows_titlebar::show_error_dialog(
+                    "Numera Wiz — Startup Error",
+                    &format!("Numera Wiz could not start:\n\n{error}\n\nCode: {domain_code}"),
+                );
+            }
             let code = domain
                 .map(nw_domain::DomainError::exit_code)
                 .unwrap_or_else(|| {
@@ -110,7 +119,7 @@ fn discover_portable_components_dir(
         .map(|p| p.ffprobe_path.as_str())
         .filter(|s| !s.trim().is_empty());
     let found =
-        nw_platform::ffmpeg_discovery::discover(None, custom_ff, custom_fp, data_dir, true)?;
+        nw_platform::ffmpeg_discovery::discover(None, custom_ff, custom_fp, data_dir, false)?;
     nw_platform::ffmpeg_discovery::admitted_components_dir(&found)
 }
 
@@ -127,9 +136,17 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
     if matches!(&args.command, Some(Mode::FfmpegStatus)) {
         return interactive_wizards::run_ffmpeg_cli_status(args.data_dir.as_deref());
     }
+    let root = match args.data_dir.clone() {
+        Some(root) => root,
+        None => install_root::default_data_directory(
+            &std::env::current_exe()?,
+            false,
+            std::env::home_dir,
+        )?,
+    };
     let components_dir = args
         .components_dir
-        .or_else(|| discover_portable_components_dir(args.data_dir.as_deref()));
+        .or_else(|| discover_portable_components_dir(Some(&root)));
     if let Some(Mode::Agents { command }) = &args.command {
         return command.run(
             args.data_dir.as_deref(),
@@ -152,14 +169,6 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
         .into());
     }
     tracing::info!("Numera Wiz entry point started");
-    let root = match args.data_dir {
-        Some(root) => root,
-        None => install_root::default_data_directory(
-            &std::env::current_exe()?,
-            false,
-            std::env::home_dir,
-        )?,
-    };
     if root.as_os_str().is_empty()
         || root
             .components()

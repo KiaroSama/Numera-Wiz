@@ -13,9 +13,9 @@ use eframe::egui::{
     StrokeKind, Vec2, WidgetInfo, pos2,
 };
 
-pub(super) const PANEL_HEADER_H: f32 = 32.0;
+pub(super) const PANEL_HEADER_H: f32 = 28.0;
 pub(super) const PANE_GAP: f32 = 4.0;
-pub(super) const TOOLS_WIDTH: f32 = 40.0;
+pub(super) const TOOLS_WIDTH: f32 = 36.0;
 
 pub(super) const ACCENT_FILL: Color32 = Color32::from_rgb(0x2f, 0x6b, 0xdf);
 pub(super) const ACCENT_TEXT: Color32 = Color32::from_rgb(0x40, 0x96, 0xf3);
@@ -84,7 +84,7 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
     tabs: &[(T, &str)],
     active: &mut T,
     menu_salt: &str,
-) {
+) -> egui::Response {
     let dark = t.palette.is_dark();
     let strip_bg = header_bg(dark);
     let border_col = pane_border(dark);
@@ -102,22 +102,22 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
     );
 
     let ham_rect = Rect::from_min_size(
-        pos2(rect.min.x + 4.0, rect.min.y),
-        Vec2::new(22.0, PANEL_HEADER_H),
+        pos2(rect.min.x + 3.0, rect.min.y),
+        Vec2::new(20.0, PANEL_HEADER_H),
     );
     paint_svg_icon(
         ui.ctx(),
         ui.painter(),
-        Rect::from_center_size(ham_rect.center(), Vec2::splat(15.0)),
+        Rect::from_center_size(ham_rect.center(), Vec2::splat(14.0)),
         UiIcon::List,
         t.text_faint,
     );
-    let _ = ui
+    let ham_resp = ui
         .interact(ham_rect, ui.scope_id().with(menu_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Panel menu");
 
-    let mut x = ham_rect.max.x + 4.0;
+    let mut x = ham_rect.max.x + 3.0;
     for &(tab_val, label) in tabs {
         if x > rect.max.x - 16.0 {
             break;
@@ -125,7 +125,7 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
         let is_act = *active == tab_val;
         let col = if is_act { t.text } else { t.text_dim };
         let font = FontId::new(
-            12.0,
+            11.5,
             FontFamily::Name(if is_act { "Medium" } else { "Regular" }.into()),
         );
         let galley = ui.painter().layout_no_wrap(label.to_owned(), font, col);
@@ -165,20 +165,12 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
             galley,
             col,
         );
-        if is_act {
-            ui.painter().line_segment(
-                [
-                    pos2(tab_r.min.x, tab_r.max.y - 1.5),
-                    pos2(tab_r.max.x, tab_r.max.y - 1.5),
-                ],
-                Stroke::new(2.0, ACCENT_FILL),
-            );
-        }
         if resp.clicked() {
             *active = tab_val;
         }
         x += tab_w;
     }
+    ham_resp
 }
 
 fn drag_splitter_h(
@@ -435,22 +427,36 @@ impl WizApp {
             });
         });
 
-        // Top-Center: Program / Video Scopes / Color Grading / Reference
+        // Top-Center: clean single `Program` tab in default Editing; all 4 tabs in Color/Scopes/Review
         ui.scope_builder(egui::UiBuilder::new().max_rect(r_prog), |ui| {
             paint_pane_frame(ui.painter(), r_prog, dark);
             let mut active_tr = self.dock.top_right;
-            panel_tab_bar(
-                ui,
-                t,
-                &[
-                    (super::studio_dock::TopRightTab::Program, "Program"),
-                    (super::studio_dock::TopRightTab::Scopes, "Video Scopes"),
-                    (super::studio_dock::TopRightTab::Color, "Color Grading"),
-                    (super::studio_dock::TopRightTab::Reference, "Reference"),
-                ],
-                &mut active_tr,
-                "nw-prog-tabs",
-            );
+            let show_all = self.dock.workspace != super::studio_dock::WorkspacePreset::Editing
+                || active_tr != super::studio_dock::TopRightTab::Program;
+            let all_prog_tabs = [
+                (super::studio_dock::TopRightTab::Program, "Program"),
+                (super::studio_dock::TopRightTab::Scopes, "Video Scopes"),
+                (super::studio_dock::TopRightTab::Color, "Color Grading"),
+                (super::studio_dock::TopRightTab::Reference, "Reference"),
+            ];
+            let shown_tabs: &[_] = if show_all {
+                &all_prog_tabs
+            } else {
+                &all_prog_tabs[..1]
+            };
+            let ham_resp = panel_tab_bar(ui, t, shown_tabs, &mut active_tr, "nw-prog-tabs");
+            egui::Popup::menu(&ham_resp).show(|ui| {
+                for (tab, label) in all_prog_tabs {
+                    if ui
+                        .selectable_label(active_tr == tab, label)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        active_tr = tab;
+                        ui.close();
+                    }
+                }
+            });
             self.dock.top_right = active_tr;
             let body = Rect::from_min_max(
                 pos2(r_prog.min.x + 1.0, r_prog.min.y + PANEL_HEADER_H),

@@ -103,10 +103,10 @@ pub(super) const DEMO_MARKERS: [DemoMarker; 4] = [
 ];
 
 pub(super) fn default_clips() -> Vec<DemoClip> {
-    let v1_col = Color32::from_rgb(29, 74, 100);
-    let v2_col = Color32::from_rgb(128, 63, 23);
-    let a1_col = Color32::from_rgb(29, 74, 100);
-    let a2_col = Color32::from_rgb(53, 84, 24);
+    let v1_col = Color32::from_rgb(0x1c, 0x48, 0x62);
+    let v2_col = Color32::from_rgb(0x6e, 0x38, 0x17);
+    let a1_col = Color32::from_rgb(0x1d, 0x4b, 0x64);
+    let a2_col = Color32::from_rgb(0x36, 0x56, 0x1a);
     vec![
         // V2 cutaway
         DemoClip {
@@ -144,7 +144,7 @@ pub(super) fn default_clips() -> Vec<DemoClip> {
             source_in_s: 2.0,
             color: v1_col,
             has_fx: true,
-            has_cross_dissolve: true,
+            has_cross_dissolve: false,
         },
         DemoClip {
             id: 3,

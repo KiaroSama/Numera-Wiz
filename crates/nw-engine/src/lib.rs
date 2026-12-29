@@ -116,16 +116,13 @@ impl Engine {
         media::qualify(self, cancel).await
     }
     pub async fn new(ffmpeg: PathBuf, ffprobe: PathBuf) -> Result<Self> {
-        let pair = blocking(move || {
-            Ok((
-                files::identity(&ffmpeg, &CancellationToken::new())?,
-                files::identity(&ffprobe, &CancellationToken::new())?,
-            ))
-        })
-        .await?;
+        let (ffmpeg_id, ffprobe_id) = tokio::try_join!(
+            blocking(move || files::identity(&ffmpeg, &CancellationToken::new())),
+            blocking(move || files::identity(&ffprobe, &CancellationToken::new())),
+        )?;
         Ok(Self {
-            ffmpeg: pair.0,
-            ffprobe: pair.1,
+            ffmpeg: ffmpeg_id,
+            ffprobe: ffprobe_id,
             process_budget: budget::ProcessBudget::default(),
             component_capabilities: Arc::default(),
             gpu: Arc::default(),

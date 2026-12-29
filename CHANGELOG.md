@@ -2,6 +2,21 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.6.0] - 2026-12-29
+
+Switches the Windows desktop renderer to native `wgpu` (DirectX 12 and Vulkan) with discrete GPU driver exports, opens the window immediately while attaching the background engine asynchronously, tightens Editing workspace visual parity, and prevents stale recovery probes or GUI/CLI build-hash conflicts from blocking launches.
+
+### Added
+
+- **Native Windows DX12/Vulkan GPU renderer (`apps/numera-wiz/Cargo.toml`, `src/desktop.rs`, `src/main.rs`, `build.rs`):** defaults Windows desktop launches to `eframe::Renderer::Wgpu` (`DX12 | VULKAN`, `HighPerformance`) and exports `NvOptimusEnablement` and `AmdPowerXpressRequestHighPerformance` from `Numera-Wiz` so discrete GPUs drive the UI swapchain and hardware overlays attach automatically. Non-Windows and WASM builds continue using `Glow`, and `NUMERA_WIZ_RENDERER=glow` remains available as a Windows fallback.
+- **Native Windows startup error dialog (`crates/nw-platform/src/windows_titlebar.rs`, `apps/numera-wiz/src/lib.rs`, `src/desktop.rs`):** shows a Win32 `MessageBoxW` error dialog if interactive desktop startup or background engine attachment fails outside headless QA mode.
+- **Automatic cleanup of retired recovery probes (`crates/nw-store/src/lib.rs`, `apps/numera-wiz/src/server.rs`):** adds `Store::prune_retired_recovery_probes()`, which deletes stale `recovery-probes/` folders only after clean owner open with no pending migration, media maintenance, or `restoration-control/` barrier.
+
+### Changed
+
+- **Faster click-to-window startup (`apps/numera-wiz/src/desktop.rs`, `src/client.rs`, `src/server.rs`, `src/lib.rs`, `crates/nw-engine/src/lib.rs`):** skips synchronous parent `ffmpeg -version` probes during startup discovery, replaces dual 97+ MB executable SHA-256 hashes with a shared compile-time release `build` ID (also stopping `OWNER_VERSION_CONFLICT` when `Numera Wiz.exe` launches right after `Numera-Wiz-cli.exe`), parallelizes `Engine::new` `ffmpeg`/`ffprobe` identity checks, adds `CREATE_NO_WINDOW` to manual validation probes, and starts the desktop window immediately while attaching the background owner concurrently (preserving synchronous attach for `FrameObserver` and `NUMERA_WIZ_SYNC_ATTACH`).
+- **Editing workspace visual refinements (`crates/nw-ui/src/`):** restores the gap-centered project title in the 36 px custom title bar (`help_resp.rect.max.x`), removes blue underlines from dock panel tabs (keeping the underline only on the active top-bar mode tab), trims panel headers to 28 px and the Tools rail to 36 px, keeps the default top-center Editing header to a single `Program` tab (with `Video Scopes`, `Color Grading`, and `Reference` available via the panel menu, `Window` menu, and non-Editing presets), uses a deep `#0a0a0a` monitor canvas with flat sunken `Fit`/`1/2` selectors, a higher-contrast scrub bar, and 12 centered transport buttons, updates the `Project` bin search pill and custom rectangular zoom slider thumb, and redraws `Timeline` with neutral toolbar toggles, a single 2 px yellow render bar, slim `18×34` track badges, a single left head-frame video thumbnail with solid clip body, smooth bottom-anchored filled audio waveforms, `[X]` cross-dissolve on `A1` only, and a filled bottom scrollbar thumb.
+
 ## [1.5.1] - 2026-12-28
 
 Precision visual polish following the `v1.5.0` `3440×1392` headless OpenGL screenshot audit: restored the gap-centered project title in the custom title bar, supersampled Phosphor SVG icon rasterization `2×` for sharper `1.0×` DPI strokes (hamburger menus and `folder-up`), improved `folder-up` icon legibility, and expanded bottom padding beneath the `Aud` meter `L/R/dB` and `M/S/I/TP` LUFS footer.

@@ -35,7 +35,7 @@ impl WizApp {
         paint_svg_icon(
             &ctx,
             ui.painter(),
-            Rect::from_center_size(strip_r.center(), Vec2::splat(15.0)),
+            Rect::from_center_size(strip_r.center(), Vec2::splat(14.0)),
             UiIcon::List,
             t.text_faint,
         );
@@ -51,7 +51,7 @@ impl WizApp {
                 .find(|id| *id == active_tool)
                 .unwrap_or(group[0]);
             let is_act = shown == active_tool;
-            let slot_r = Rect::from_center_size(pos2(full.center().x, y + 15.0), Vec2::splat(30.0));
+            let slot_r = Rect::from_center_size(pos2(full.center().x, y + 14.0), Vec2::splat(28.0));
             let resp = ui
                 .interact(
                     slot_r,
@@ -61,11 +61,11 @@ impl WizApp {
                 .on_hover_cursor(CursorIcon::PointingHand);
             if is_act {
                 ui.painter()
-                    .rect_filled(slot_r, CornerRadius::same(4), ACCENT_FILL);
+                    .rect_filled(slot_r, CornerRadius::same(3), ACCENT_FILL);
             } else if resp.hovered() {
                 ui.painter().rect_filled(
                     slot_r,
-                    CornerRadius::same(4),
+                    CornerRadius::same(3),
                     if dark {
                         Color32::from_rgb(0x2c, 0x2c, 0x2c)
                     } else {
@@ -77,7 +77,7 @@ impl WizApp {
             paint_svg_icon(
                 &ctx,
                 ui.painter(),
-                Rect::from_center_size(slot_r.center(), Vec2::splat(16.0)),
+                Rect::from_center_size(slot_r.center(), Vec2::splat(15.0)),
                 tool_svg(shown, alt_held && shown == ToolId::Zoom),
                 icon_col,
             );
@@ -118,7 +118,7 @@ impl WizApp {
                     }
                 });
             }
-            y += 33.0;
+            y += 30.0;
         }
         if next_tool != active_tool {
             self.dock.active_tool = next_tool;
@@ -174,16 +174,16 @@ impl WizApp {
             t.text_faint,
         );
         ui.painter().text(
-            pos2(strip_r.min.x + 28.0, strip_r.center().y),
+            pos2(strip_r.min.x + 26.0, strip_r.center().y),
             egui::Align2::LEFT_CENTER,
             "Aud",
-            FontId::new(12.0, FontFamily::Name("Medium".into())),
+            FontId::new(11.5, FontFamily::Name("Medium".into())),
             t.text,
         );
 
         let meter_well = Rect::from_min_max(
-            pos2(full.min.x + 10.0, strip_r.max.y + 8.0),
-            pos2(full.max.x - 10.0, full.max.y - 90.0),
+            pos2(full.min.x + 6.0, strip_r.max.y + 8.0),
+            pos2(full.max.x - 6.0, full.max.y - 88.0),
         );
         ui.painter()
             .rect_filled(meter_well, CornerRadius::same(2), well_bg(dark));

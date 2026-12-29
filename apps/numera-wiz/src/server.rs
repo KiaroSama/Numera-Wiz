@@ -181,6 +181,13 @@ pub async fn run_owner(
         )
     });
     let service = Service::open_application(root.clone(), binaries).await?;
+    match service.store.prune_retired_recovery_probes() {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(pruned_probes = count, "Removed retired recovery probes"),
+        Err(error) => {
+            tracing::warn!(code = %error.code, "Retired recovery probe cleanup skipped")
+        }
+    }
     if !logging_binding.bind_keepalive(service.clone()) {
         return Err(nw_domain::DomainError::new(
             "LOG_STORAGE_ERROR",
@@ -191,14 +198,7 @@ pub async fn run_owner(
     nw_platform::logging::bind_owner(service.store.root_id(), &service.epoch)?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
-    let exe = std::env::current_exe()?;
-    let build = tokio::task::spawn_blocking(move || {
-        nw_platform::files::identity(&exe, &CancellationToken::new()).inspect_err(|error| {
-            tracing::error!(stage = "executable_identity", code = %error.code, "Owner startup stage failed");
-        })
-    })
-    .await??
-    .sha256;
+    let build = crate::client::shared_build_id();
     let record = OwnerRecord {
         canonical_root: nw_platform::files::path_text(&root)?,
         root_id: service.store.root_id().into(),

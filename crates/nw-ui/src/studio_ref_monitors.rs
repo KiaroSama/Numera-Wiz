@@ -76,15 +76,22 @@ impl WizApp {
         dark: bool,
     ) {
         let full = ui.available_rect_before_wrap();
-        let ctrl_h = 82.0;
+        let ctrl_h = 80.0;
         let canvas = Rect::from_min_max(
             full.min,
             pos2(full.max.x, (full.max.y - ctrl_h).max(full.min.y + 80.0)),
         );
-        ui.painter()
-            .rect_filled(canvas, CornerRadius::ZERO, panel_bg(dark));
+        ui.painter().rect_filled(
+            canvas,
+            CornerRadius::ZERO,
+            if dark {
+                Color32::from_rgb(0x0a, 0x0a, 0x0a)
+            } else {
+                panel_bg(dark)
+            },
+        );
 
-        let pad = canvas.shrink2(Vec2::new(8.0, 6.0));
+        let pad = canvas.shrink2(Vec2::new(4.0, 0.0));
         let fw = pad.width().min(pad.height() * 16.0 / 9.0).max(60.0);
         let fh = fw * 9.0 / 16.0;
         let frame_rect = Rect::from_center_size(pad.center(), Vec2::new(fw, fh));
@@ -123,13 +130,6 @@ impl WizApp {
         let ctrl_rect = Rect::from_min_max(pos2(full.min.x, canvas.max.y), full.max);
         ui.painter()
             .rect_filled(ctrl_rect, CornerRadius::ZERO, panel_bg(dark));
-        ui.painter().line_segment(
-            [
-                pos2(ctrl_rect.min.x, ctrl_rect.min.y + 0.5),
-                pos2(ctrl_rect.max.x, ctrl_rect.min.y + 0.5),
-            ],
-            Stroke::new(1.0, pane_border(dark)),
-        );
 
         let row1 = Rect::from_min_size(ctrl_rect.min, Vec2::new(ctrl_rect.width(), 26.0));
         let row2 = Rect::from_min_size(
@@ -138,24 +138,53 @@ impl WizApp {
         );
         let row3 = Rect::from_min_size(
             pos2(ctrl_rect.min.x, row2.max.y),
-            Vec2::new(ctrl_rect.width(), 34.0),
+            Vec2::new(ctrl_rect.width(), 32.0),
         );
 
         // Row 1: Timecode, Fit, Res, Wrench Settings, Duration
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(row1.shrink2(Vec2::new(10.0, 2.0))),
             |ui| {
+                let st = ui.style_mut();
+                let flat_bg = if dark {
+                    Color32::from_rgb(0x14, 0x14, 0x14)
+                } else {
+                    Color32::from_rgb(0xf2, 0xf2, 0xf4)
+                };
+                let flat_stroke = Stroke::new(
+                    1.0,
+                    if dark {
+                        Color32::from_rgb(0x2e, 0x2e, 0x32)
+                    } else {
+                        pane_border(dark)
+                    },
+                );
+                st.spacing.button_padding = Vec2::new(6.0, 2.0);
+                st.visuals.widgets.inactive.weak_bg_fill = flat_bg;
+                st.visuals.widgets.inactive.bg_fill = flat_bg;
+                st.visuals.widgets.inactive.bg_stroke = flat_stroke;
+                st.visuals.widgets.inactive.corner_radius = CornerRadius::same(2);
+                st.visuals.widgets.hovered.weak_bg_fill = if dark {
+                    Color32::from_rgb(0x22, 0x22, 0x26)
+                } else {
+                    t.row_selected
+                };
+                st.visuals.widgets.hovered.bg_stroke = flat_stroke;
+                st.visuals.widgets.hovered.corner_radius = CornerRadius::same(2);
+                st.visuals.widgets.open.weak_bg_fill = flat_bg;
+                st.visuals.widgets.open.bg_stroke = flat_stroke;
+                st.visuals.widgets.open.corner_radius = CornerRadius::same(2);
                 ui.horizontal_centered(|ui| {
                     ui.label(
                         RichText::new(format_timecode_24(self.dock.playhead_frame))
-                            .size(13.5)
+                            .size(12.5)
                             .family(FontFamily::Monospace)
                             .color(ACCENT_TEXT),
                     );
                     ui.add_space(4.0);
                     egui::ComboBox::from_id_salt("nw-prog-zoom")
-                        .selected_text(RichText::new(self.demo.program_zoom).size(11.5))
-                        .width(56.0)
+                        .selected_text(RichText::new(self.demo.program_zoom).size(11.0))
+                        .width(52.0)
                         .show_ui(ui, |ui| {
                             for z in ["Fit", "25%", "50%", "100%", "200%"] {
                                 ui.selectable_value(&mut self.demo.program_zoom, z, z);
@@ -165,7 +194,7 @@ impl WizApp {
                         let dur_frames = (DEMO_SEQ_DURATION_S * DEMO_FPS as f32) as i64;
                         ui.label(
                             RichText::new(format_timecode_24(dur_frames))
-                                .size(12.0)
+                                .size(11.5)
                                 .family(FontFamily::Monospace)
                                 .color(t.text),
                         );
@@ -202,8 +231,8 @@ impl WizApp {
                         });
                         ui.add_space(2.0);
                         egui::ComboBox::from_id_salt("nw-prog-res")
-                            .selected_text(RichText::new(self.demo.program_res).size(11.5))
-                            .width(48.0)
+                            .selected_text(RichText::new(self.demo.program_res).size(11.0))
+                            .width(44.0)
                             .show_ui(ui, |ui| {
                                 for res in ["Full", "1/2", "1/4"] {
                                     ui.selectable_value(&mut self.demo.program_res, res, res);
@@ -216,16 +245,16 @@ impl WizApp {
 
         // Row 2: Scrub bar with ticks, colored pentagon flags, blue playhead, and ring handles
         let bar = Rect::from_min_max(
-            pos2(row2.min.x + 14.0, row2.center().y + 3.0),
-            pos2(row2.max.x - 14.0, row2.center().y + 7.0),
+            pos2(row2.min.x + 14.0, row2.center().y + 2.5),
+            pos2(row2.max.x - 14.0, row2.center().y + 8.0),
         );
         ui.painter().rect_filled(
             bar,
             CornerRadius::same(2),
             if dark {
-                Color32::from_rgb(0x2e, 0x2e, 0x32)
+                Color32::from_rgb(0x52, 0x52, 0x56)
             } else {
-                Color32::from_rgb(0xc4, 0xc4, 0xc8)
+                Color32::from_rgb(0xa8, 0xa8, 0xae)
             },
         );
         ui.painter().rect_stroke(
@@ -234,19 +263,19 @@ impl WizApp {
             Stroke::new(0.8, pane_border(dark)),
             StrokeKind::Inside,
         );
-        let tick_count = 40;
+        let tick_count = 48;
         for ti in 0..=tick_count {
             let tx = bar.min.x + (ti as f32 / tick_count as f32) * bar.width();
-            let th = if ti % 5 == 0 { 5.0 } else { 2.5 };
+            let th = if ti % 6 == 0 { 5.0 } else { 2.5 };
             ui.painter().line_segment(
-                [pos2(tx, bar.min.y - th), pos2(tx, bar.min.y)],
+                [pos2(tx, bar.min.y - 2.0 - th), pos2(tx, bar.min.y - 2.0)],
                 Stroke::new(0.8, t.text_faint),
             );
         }
         for m in DEMO_MARKERS {
             let mx = bar.min.x + (m.time_s / DEMO_SEQ_DURATION_S).clamp(0.0, 1.0) * bar.width();
-            paint_pentagon_marker(ui.painter(), mx, bar.min.y - 10.0, m.color);
-            let mr = Rect::from_center_size(pos2(mx, bar.min.y - 5.5), Vec2::new(9.0, 10.0));
+            paint_pentagon_marker(ui.painter(), mx, bar.min.y - 11.0, m.color);
+            let mr = Rect::from_center_size(pos2(mx, bar.min.y - 6.5), Vec2::new(9.0, 10.0));
             let _ = ui
                 .interact(mr, ui.scope_id().with(("prog-mk", m.label)), Sense::hover())
                 .on_hover_text(m.label);
@@ -255,20 +284,28 @@ impl WizApp {
             .clamp(0.0, 1.0);
         let px = bar.min.x + frac * bar.width();
         ui.painter().line_segment(
-            [pos2(px, bar.min.y - 9.0), pos2(px, bar.max.y + 3.0)],
+            [pos2(px, bar.min.y - 10.0), pos2(px, bar.max.y + 2.0)],
             Stroke::new(1.5, ACCENT_TEXT),
         );
         paint_ring_handle(
             ui.painter(),
             pos2(bar.min.x, bar.center().y),
             panel_bg(dark),
-            t.text_dim,
+            if dark {
+                Color32::from_rgb(0xa8, 0xa8, 0xae)
+            } else {
+                t.text_dim
+            },
         );
         paint_ring_handle(
             ui.painter(),
             pos2(bar.max.x, bar.center().y),
             panel_bg(dark),
-            t.text_dim,
+            if dark {
+                Color32::from_rgb(0xa8, 0xa8, 0xae)
+            } else {
+                t.text_dim
+            },
         );
         let scrub_resp = ui
             .interact(
@@ -284,14 +321,12 @@ impl WizApp {
             self.dock.playhead_frame = (f * DEMO_SEQ_DURATION_S * DEMO_FPS as f32).round() as i64;
         }
 
-        // Row 3: Centered Phosphor SVG transport buttons + far-right Plus button
+        // Row 3: Exact 12 centered Phosphor SVG transport buttons + far-right Plus button
         let buttons = [
             (UiIcon::Marker, "Add Marker (M)"),
             (UiIcon::MarkInBrace, "Mark In (I)"),
             (UiIcon::MarkOutBrace, "Mark Out (O)"),
             (UiIcon::GoToIn, "Go to In"),
-            (UiIcon::GoToOut, "Go to Out"),
-            (UiIcon::PreviousEdit, "Previous Edit"),
             (UiIcon::SkipBack, "Step Back"),
             (
                 if self.dock.playing {
@@ -302,13 +337,13 @@ impl WizApp {
                 "Play / Pause (Space)",
             ),
             (UiIcon::SkipForward, "Step Forward"),
-            (UiIcon::NextEdit, "Next Edit"),
+            (UiIcon::GoToOut, "Go to Out"),
             (UiIcon::LiftClip, "Lift / Split at Playhead"),
             (UiIcon::ExtractClip, "Extract / Ripple Split"),
             (UiIcon::Camera, "Export Frame"),
             (UiIcon::Repeat, "Loop Playback"),
         ];
-        let btn_w = 24.0;
+        let btn_w = 26.0;
         let start_x = row3.center().x - (buttons.len() as f32 * btn_w) * 0.5;
         for (i, (icon, label)) in buttons.iter().enumerate() {
             let br = Rect::from_min_size(
@@ -323,7 +358,7 @@ impl WizApp {
                 ui.painter()
                     .rect_filled(br, CornerRadius::same(3), t.row_selected);
             }
-            let active = (i == 7 && self.dock.playing) || (i == 13 && self.demo.loop_playback);
+            let active = (i == 5 && self.dock.playing) || (i == 11 && self.demo.loop_playback);
             let col = if active {
                 ACCENT_TEXT
             } else if resp.hovered() {
@@ -344,19 +379,19 @@ impl WizApp {
                     1 => self.dock.mark_in = Some(self.dock.playhead_frame),
                     2 => self.dock.mark_out = Some(self.dock.playhead_frame),
                     3 => self.dock.playhead_frame = self.dock.mark_in.unwrap_or(0),
-                    4 => {
+                    4 => self.dock.playhead_frame = (self.dock.playhead_frame - 1).max(0),
+                    5 => self.dock.playing = !self.dock.playing,
+                    6 => self.dock.playhead_frame += 1,
+                    7 => {
                         let end = (DEMO_SEQ_DURATION_S * DEMO_FPS as f32) as i64;
                         self.dock.playhead_frame = self.dock.mark_out.unwrap_or(end);
                     }
-                    5 | 6 => self.dock.playhead_frame = (self.dock.playhead_frame - 1).max(0),
-                    7 => self.dock.playing = !self.dock.playing,
-                    8 | 9 => self.dock.playhead_frame += 1,
-                    10 | 11 => {
+                    8 | 9 => {
                         if self.demo.split_at_playhead(self.dock.playhead_frame) {
                             self.project_dirty = true;
                         }
                     }
-                    12 => self.status = "Frame export queued from Program monitor.".into(),
+                    10 => self.status = "Frame export queued from Program monitor.".into(),
                     _ => self.demo.loop_playback = !self.demo.loop_playback,
                 }
             }

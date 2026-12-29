@@ -20,48 +20,72 @@ pub(super) async fn run(_client: NativeClient) -> Result<()> {
 pub(super) async fn run(client: NativeClient) -> Result<()> {
     let bootstrap_started = std::time::Instant::now();
     tracing::info!("Native desktop bootstrap started");
-    client.attach().await?;
+    let headless_qa = std::env::var_os("NUMERA_WIZ_HEADLESS_WINDOW")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let sync_attach = std::env::var_os("NUMERA_WIZ_SYNC_ATTACH")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let startup_frame = frame_observer::FrameObserver::open(&client.root);
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let startup_frame: Option<()> = None;
+
+    let owner_ready = std::sync::Arc::new(tokio::sync::OnceCell::new());
+    let lease = uuid::Uuid::new_v4().to_string();
+    let task = if sync_attach || startup_frame.is_some() {
+        client.attach().await?;
+        client.client_lease(&lease, false).await?;
+        let _ = owner_ready.set(Ok(()));
+        tracing::info!(
+            elapsed_ms = bootstrap_started.elapsed().as_millis(),
+            "Native desktop owner and lease are ready (sync)"
+        );
+        let heartbeat = client.clone();
+        let heartbeat_id = lease.clone();
+        tokio::spawn(async move { renew_lease_loop(heartbeat, heartbeat_id).await })
+    } else {
+        let bg_client = client.clone();
+        let bg_lease = lease.clone();
+        let bg_ready = owner_ready.clone();
+        tokio::spawn(async move {
+            let setup = async {
+                bg_client.attach().await?;
+                bg_client.client_lease(&bg_lease, false).await?;
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            match setup {
+                Ok(()) => {
+                    let _ = bg_ready.set(Ok(()));
+                    tracing::info!(
+                        elapsed_ms = bootstrap_started.elapsed().as_millis(),
+                        "Native desktop owner and lease are ready (async)"
+                    );
+                    renew_lease_loop(bg_client, bg_lease).await;
+                }
+                Err(error) => {
+                    let msg = error.to_string();
+                    tracing::error!(%error, "Background native owner bootstrap failed");
+                    let _ = bg_ready.set(Err(msg.clone()));
+                    if !headless_qa {
+                        nw_platform::windows_titlebar::show_error_dialog(
+                            "Numera Wiz — Background Engine Error",
+                            &format!("Numera Wiz could not start its background engine:\n\n{msg}"),
+                        );
+                    }
+                }
+            }
+        })
+    };
+
     let native = std::sync::Arc::new(NativeUiClient {
         client: client.clone(),
         runtime: tokio::runtime::Handle::current(),
         credential_delivery: credentials::Delivery::default(),
+        owner_ready: owner_ready.clone(),
     });
     let port: std::sync::Arc<dyn nw_ui::CommandClient> = native.clone();
     let session = uuid::Uuid::new_v4().simple().to_string();
-    let lease = uuid::Uuid::new_v4().to_string();
-    client.client_lease(&lease, false).await?;
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    let startup_frame = frame_observer::FrameObserver::open(&client.root);
-    tracing::info!(
-        elapsed_ms = bootstrap_started.elapsed().as_millis(),
-        "Native desktop owner and lease are ready"
-    );
-    let heartbeat = client.clone();
-    let heartbeat_id = lease.clone();
-    let task = tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            if let Err(error) = heartbeat.client_lease(&heartbeat_id, false).await {
-                if error
-                    .downcast_ref::<nw_domain::DomainError>()
-                    .is_some_and(|error| {
-                        matches!(
-                            error.code.as_str(),
-                            "OWNER_IDENTITY_CONFLICT"
-                                | "OWNER_VERSION_CONFLICT"
-                                | "PERMISSION_DENIED"
-                        )
-                    })
-                {
-                    break;
-                }
-                tracing::debug!("Native editor lease renewal will retry");
-            }
-        }
-    });
-    let headless_qa = std::env::var_os("NUMERA_WIZ_HEADLESS_WINDOW")
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let viewport = eframe::egui::ViewportBuilder::default()
+    let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_decorations(false)
         .with_resizable(true)
         .with_inner_size([1440.0, 900.0])
@@ -70,10 +94,42 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
         .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
             "../../../assets/branding/numera-wiz-256.png"
         ))?);
+    if !headless_qa {
+        viewport = viewport.with_maximized(true);
+    }
+    let renderer = match std::env::var("NUMERA_WIZ_RENDERER")
+        .ok()
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("glow") => eframe::Renderer::Glow,
+        Some("wgpu") => eframe::Renderer::Wgpu,
+        _ if cfg!(windows) => eframe::Renderer::Wgpu,
+        _ => eframe::Renderer::Glow,
+    };
+    let wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew {
+        instance_descriptor: eframe::wgpu::InstanceDescriptor {
+            backends: eframe::wgpu::Backends::from_env().unwrap_or(if cfg!(windows) {
+                eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::VULKAN
+            } else {
+                eframe::wgpu::Backends::PRIMARY | eframe::wgpu::Backends::GL
+            }),
+            ..eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle().instance_descriptor
+        },
+        power_preference: eframe::wgpu::PowerPreference::from_env()
+            .unwrap_or(eframe::wgpu::PowerPreference::HighPerformance),
+        ..eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle()
+    };
+    let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
+        wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
+        ..Default::default()
+    };
     let result = eframe::run_native(
         "Numera Wiz",
         eframe::NativeOptions {
-            renderer: eframe::Renderer::Glow,
+            renderer,
+            wgpu_options,
             glow_options: eframe::egui_glow::GlowConfiguration {
                 vsync: true,
                 hardware_acceleration: eframe::egui_glow::HardwareAcceleration::Preferred,
@@ -84,6 +140,18 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
             ..Default::default()
         },
         Box::new(move |cc| {
+            if let Some(rs) = &cc.wgpu_render_state {
+                let info = rs.adapter.get_info();
+                tracing::info!(
+                    adapter = %info.name,
+                    backend = ?info.backend,
+                    device_type = ?info.device_type,
+                    driver = %info.driver,
+                    "Native wgpu renderer initialized"
+                );
+            } else {
+                tracing::info!("Native glow renderer initialized");
+            }
             let mut workspace = nw_ui::WizApp::new(cc, port, session);
             if !headless_qa {
                 workspace.request_startup_maximize();
@@ -124,8 +192,31 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
     );
     native.credential_delivery.finish().await;
     task.abort();
-    let _ = client.client_lease(&lease, true).await;
+    if matches!(owner_ready.get(), Some(Ok(()))) {
+        let _ = client.client_lease(&lease, true).await;
+    }
     result.map_err(|e| anyhow::anyhow!("Desktop failed: {e}"))
+}
+
+#[cfg(feature = "desktop")]
+async fn renew_lease_loop(heartbeat: NativeClient, heartbeat_id: String) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        if let Err(error) = heartbeat.client_lease(&heartbeat_id, false).await {
+            if error
+                .downcast_ref::<nw_domain::DomainError>()
+                .is_some_and(|error| {
+                    matches!(
+                        error.code.as_str(),
+                        "OWNER_IDENTITY_CONFLICT" | "OWNER_VERSION_CONFLICT" | "PERMISSION_DENIED"
+                    )
+                })
+            {
+                break;
+            }
+            tracing::debug!("Native editor lease renewal will retry");
+        }
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -133,6 +224,19 @@ struct NativeUiClient {
     client: NativeClient,
     runtime: tokio::runtime::Handle,
     credential_delivery: credentials::Delivery,
+    owner_ready: std::sync::Arc<tokio::sync::OnceCell<std::result::Result<(), String>>>,
+}
+#[cfg(feature = "desktop")]
+async fn wait_owner_ready(
+    owner_ready: &tokio::sync::OnceCell<std::result::Result<(), String>>,
+) -> std::result::Result<(), String> {
+    // Wait for background owner attach so initial UI queries do not race to spawn a duplicate owner.
+    loop {
+        if let Some(res) = owner_ready.get() {
+            return res.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
 }
 #[cfg(feature = "desktop")]
 impl nw_ui::CommandClient for NativeUiClient {
@@ -153,12 +257,18 @@ impl nw_ui::CommandClient for NativeUiClient {
         ctx: eframe::egui::Context,
     ) {
         let client = self.client.clone();
+        let owner_ready = self.owner_ready.clone();
         self.runtime.spawn(async move {
-            let result = client
-                .play_retained_program(capture, frame_rate, audio, &mailbox, &ctx)
-                .await;
+            let result = async {
+                wait_owner_ready(&owner_ready).await?;
+                client
+                    .play_retained_program(capture, frame_rate, audio, &mailbox, &ctx)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            .await;
             mailbox.set_display_deadline(std::time::Instant::now());
-            mailbox.finish(result.map_err(|error| error.to_string()));
+            mailbox.finish(result);
             ctx.request_repaint();
         });
     }
@@ -170,9 +280,17 @@ impl nw_ui::CommandClient for NativeUiClient {
         ctx: eframe::egui::Context,
     ) {
         let client = self.client.clone();
+        let owner_ready = self.owner_ready.clone();
         self.runtime.spawn(async move {
-            let result = client.play_native_picture(request, &mailbox, &ctx).await;
-            mailbox.finish(result.map_err(|error| error.to_string()));
+            let result = async {
+                wait_owner_ready(&owner_ready).await?;
+                client
+                    .play_native_picture(request, &mailbox, &ctx)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            .await;
+            mailbox.finish(result);
             ctx.request_repaint();
         });
     }
@@ -256,13 +374,17 @@ impl nw_ui::CommandClient for NativeUiClient {
             return;
         };
         let client = self.client.clone();
+        let owner_ready = self.owner_ready.clone();
         self.runtime.spawn(async move {
-            reply(
+            let result = async {
+                wait_owner_ready(&owner_ready).await?;
                 client
                     .save_artifact(manifest, output, control)
                     .await
-                    .map_err(|error| error.to_string()),
-            );
+                    .map_err(|error| error.to_string())
+            }
+            .await;
+            reply(result);
         });
     }
     fn save_inline_document(
@@ -339,11 +461,16 @@ impl nw_ui::CommandClient for NativeUiClient {
             return;
         }
         let client = self.client.clone();
+        let owner_ready = self.owner_ready.clone();
         self.runtime.spawn(async move {
-            let response = client
-                .request(&request)
-                .await
-                .map_err(|error| error.to_string());
+            let response = async {
+                wait_owner_ready(&owner_ready).await?;
+                client
+                    .request(&request)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            .await;
             reply(response);
         });
     }

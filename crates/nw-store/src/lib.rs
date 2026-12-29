@@ -240,6 +240,45 @@ impl Store {
     pub fn root_id(&self) -> &str {
         &self.root_id
     }
+    /// Remove completed `recovery-probes/` directories once the active generation opens cleanly
+    /// with no pending migration, media maintenance, or restoration-control barrier.
+    pub fn prune_retired_recovery_probes(&self) -> Result<usize> {
+        if self.pending_migration()?.is_some() || self.pending_media_maintenance()? {
+            return Ok(0);
+        }
+        let has_barrier = {
+            let read = self.db.begin_read().map_err(storage)?;
+            let table = read.open_table(RECORDS).map_err(storage)?;
+            if let Some(entry) = table
+                .range("restoration-control/"..)
+                .map_err(storage)?
+                .next()
+            {
+                let (key, _) = entry.map_err(storage)?;
+                key.value().starts_with("restoration-control/")
+            } else {
+                false
+            }
+        };
+        if has_barrier {
+            return Ok(0);
+        }
+        let probes = self.db.path()?.join("recovery-probes");
+        if !probes.try_exists().map_err(storage)? {
+            return Ok(0);
+        }
+        let mut removed = 0usize;
+        for entry in std::fs::read_dir(&probes).map_err(nw_platform::files::io_error)? {
+            let entry = entry.map_err(nw_platform::files::io_error)?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(nw_platform::files::io_error)?;
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                std::fs::remove_dir_all(&path).map_err(nw_platform::files::io_error)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
     pub fn issue_scope(&self, principal: &str, now: u64) -> Result<String> {
         self.issue_scope_with_clock(principal, || Ok(now))
     }
@@ -523,5 +562,17 @@ mod tests {
     #[test]
     fn profile_quota_rejects_only_new_records_and_keeps_existing_policy_writable() {
         super::test_cases::profile_quota_rejects_only_new_records_and_keeps_existing_policy_writable();
+    }
+
+    #[test]
+    fn prune_retired_recovery_probes_removes_stale_dirs_after_clean_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(dir.path()).unwrap();
+        let probe_dir = dir.path().join("recovery-probes").join("stale-probe-1");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        std::fs::write(probe_dir.join("probe.json"), b"{}").unwrap();
+        assert_eq!(store.prune_retired_recovery_probes().unwrap(), 1);
+        assert!(!probe_dir.exists());
+        assert_eq!(store.prune_retired_recovery_probes().unwrap(), 0);
     }
 }

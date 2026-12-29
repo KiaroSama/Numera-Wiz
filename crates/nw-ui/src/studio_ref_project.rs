@@ -14,7 +14,7 @@ use eframe::egui::{
     StrokeKind, Vec2, pos2,
 };
 
-const AMBER_FOLDER: Color32 = Color32::from_rgb(0xe0, 0xa4, 0x48);
+const AMBER_FOLDER: Color32 = Color32::from_rgb(0xde, 0x9f, 0x3e);
 
 impl WizApp {
     pub(super) fn render_ref_project_bin(
@@ -74,29 +74,33 @@ impl WizApp {
                 });
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
-                    let search_w = (full.width() - 108.0).clamp(110.0, 210.0);
-                    let (sr, _) = ui.allocate_exact_size(Vec2::new(search_w, 22.0), Sense::hover());
-                    ui.painter()
-                        .rect_filled(sr, CornerRadius::same(4), well_bg(dark));
+                    let search_w = (full.width() - 124.0).clamp(120.0, 215.0);
+                    let (sr, _) = ui.allocate_exact_size(Vec2::new(search_w, 20.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        sr,
+                        CornerRadius::same(10),
+                        if dark {
+                            Color32::from_rgb(0x12, 0x12, 0x12)
+                        } else {
+                            well_bg(dark)
+                        },
+                    );
                     ui.painter().rect_stroke(
                         sr,
-                        CornerRadius::same(4),
-                        Stroke::new(1.0, pane_border(dark)),
+                        CornerRadius::same(10),
+                        Stroke::new(
+                            1.0,
+                            if dark {
+                                Color32::from_rgb(0x28, 0x28, 0x2a)
+                            } else {
+                                pane_border(dark)
+                            },
+                        ),
                         StrokeKind::Inside,
                     );
-                    paint_svg_icon(
-                        ctx,
-                        ui.painter(),
-                        Rect::from_center_size(
-                            pos2(sr.min.x + 12.0, sr.center().y),
-                            Vec2::splat(12.0),
-                        ),
-                        UiIcon::MagnifyingGlass,
-                        t.text_faint,
-                    );
                     let edit_r = Rect::from_min_max(
-                        pos2(sr.min.x + 22.0, sr.min.y + 1.0),
-                        pos2(sr.max.x - 4.0, sr.max.y - 1.0),
+                        pos2(sr.min.x + 10.0, sr.min.y + 1.0),
+                        pos2(sr.max.x - 10.0, sr.max.y - 1.0),
                     );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
                         ui.add(
@@ -106,10 +110,19 @@ impl WizApp {
                                 .desired_width(edit_r.width()),
                         );
                     });
+                    ui.add_space(6.0);
+                    let (lens_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    paint_svg_icon(
+                        ctx,
+                        ui.painter(),
+                        Rect::from_center_size(lens_r.center(), Vec2::splat(12.0)),
+                        UiIcon::MagnifyingGlass,
+                        t.text_faint,
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("{} items", self.demo.current_bin.item_count()))
-                                .size(11.0)
+                                .size(10.5)
                                 .color(t.text_faint),
                         );
                     });
@@ -124,7 +137,7 @@ impl WizApp {
                 match self.demo.current_bin {
                     ProjectBin::Root => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(16.0, 14.0);
+                            ui.spacing_mut().item_spacing = Vec2::new(14.0, 10.0);
                             for bin in ProjectBin::TOP_BINS {
                                 if !query.is_empty()
                                     && !bin.name().to_ascii_lowercase().contains(&query)
@@ -132,7 +145,7 @@ impl WizApp {
                                     continue;
                                 }
                                 let (card, resp) =
-                                    ui.allocate_exact_size(Vec2::new(124.0, 86.0), Sense::click());
+                                    ui.allocate_exact_size(Vec2::new(118.0, 74.0), Sense::click());
                                 let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                                 if resp.hovered() {
                                     ui.painter().rect_filled(
@@ -146,8 +159,8 @@ impl WizApp {
                                     );
                                 }
                                 let icon_r = Rect::from_center_size(
-                                    pos2(card.center().x, card.min.y + 32.0),
-                                    Vec2::splat(44.0),
+                                    pos2(card.center().x, card.min.y + 28.0),
+                                    Vec2::splat(36.0),
                                 );
                                 paint_svg_icon(
                                     ctx,
@@ -157,10 +170,10 @@ impl WizApp {
                                     AMBER_FOLDER,
                                 );
                                 ui.painter().text(
-                                    pos2(card.min.x + 8.0, card.max.y - 12.0),
+                                    pos2(card.min.x + 8.0, card.max.y - 10.0),
                                     egui::Align2::LEFT_CENTER,
                                     bin.name(),
-                                    FontId::new(11.5, FontFamily::Proportional),
+                                    FontId::new(10.5, FontFamily::Proportional),
                                     t.text,
                                 );
                                 ui.painter().text(
@@ -321,12 +334,63 @@ impl WizApp {
                             self.demo.view_mode = mode;
                         }
                     }
-                    ui.add_space(4.0);
-                    ui.add_sized(
-                        [76.0, 16.0],
-                        egui::Slider::new(&mut self.demo.bin_thumb_size, 64.0..=180.0)
-                            .show_value(false)
-                            .custom_formatter(|_, _| String::new()),
+                    ui.add_space(6.0);
+                    let (sl_rect, sl_resp) =
+                        ui.allocate_exact_size(Vec2::new(74.0, 16.0), Sense::click_and_drag());
+                    let sl_resp = sl_resp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Thumbnail zoom");
+                    let min_s = 64.0_f32;
+                    let max_s = 180.0_f32;
+                    if (sl_resp.clicked() || sl_resp.dragged())
+                        && let Some(pos) = sl_resp.interact_pointer_pos()
+                    {
+                        let frac = ((pos.x - (sl_rect.min.x + 3.5))
+                            / (sl_rect.width() - 7.0).max(1.0))
+                        .clamp(0.0, 1.0);
+                        self.demo.bin_thumb_size = min_s + frac * (max_s - min_s);
+                    }
+                    let track_r = Rect::from_center_size(
+                        sl_rect.center(),
+                        Vec2::new(sl_rect.width() - 2.0, 2.0),
+                    );
+                    ui.painter().rect_filled(
+                        track_r,
+                        CornerRadius::same(1),
+                        if dark {
+                            Color32::from_rgb(0x36, 0x36, 0x38)
+                        } else {
+                            Color32::from_rgb(0xa8, 0xa8, 0xae)
+                        },
+                    );
+                    let frac =
+                        ((self.demo.bin_thumb_size - min_s) / (max_s - min_s)).clamp(0.0, 1.0);
+                    let thumb_x = sl_rect.min.x + 3.5 + frac * (sl_rect.width() - 7.0);
+                    let thumb_r = Rect::from_center_size(
+                        pos2(thumb_x, sl_rect.center().y),
+                        Vec2::new(7.0, 14.0),
+                    );
+                    ui.painter().rect_filled(
+                        thumb_r,
+                        CornerRadius::same(2),
+                        if dark {
+                            Color32::from_rgb(0x1e, 0x1e, 0x20)
+                        } else {
+                            Color32::from_rgb(0xf4, 0xf4, 0xf6)
+                        },
+                    );
+                    ui.painter().rect_stroke(
+                        thumb_r,
+                        CornerRadius::same(2),
+                        Stroke::new(
+                            1.4,
+                            if dark {
+                                Color32::from_rgb(0xb4, 0xb4, 0xb8)
+                            } else {
+                                t.text_dim
+                            },
+                        ),
+                        StrokeKind::Inside,
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;

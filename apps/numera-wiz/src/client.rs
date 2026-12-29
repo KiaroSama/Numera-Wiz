@@ -405,6 +405,26 @@ impl SessionBinding {
 pub fn registry_fingerprint() -> String {
     nw_domain::commands::registry_fingerprint()
 }
+/// Deterministic compile-time release fingerprint shared by `Numera Wiz` and `Numera-Wiz-cli`
+/// so both binaries from the same release attach to the same owner without disk hashing 97+ MB.
+pub(crate) fn shared_build_id() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"|");
+    hasher.update(registry_fingerprint().as_bytes());
+    hasher.update(b"|");
+    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update(b"|");
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.update(b"|");
+    hasher.update(if cfg!(debug_assertions) {
+        b"debug".as_slice()
+    } else {
+        b"release".as_slice()
+    });
+    hex::encode(hasher.finalize())
+}
 impl NativeClient {
     pub async fn new(
         root: PathBuf,
@@ -430,26 +450,13 @@ impl NativeClient {
         let root = std::fs::canonicalize(root)?;
         let exe = std::env::current_exe()?;
         let identity_started = std::time::Instant::now();
-        static EXE_IDENTITY: std::sync::OnceLock<(std::path::PathBuf, String, String)> =
-            std::sync::OnceLock::new();
-        let (bytes, sha256) = if let Some((cached_path, bytes, sha)) = EXE_IDENTITY.get()
-            && *cached_path == exe
-        {
-            (bytes.clone(), sha.clone())
-        } else {
-            let exe_clone = exe.clone();
-            let identity = tokio::task::spawn_blocking(move || {
-                nw_platform::files::identity(
-                    &exe_clone,
-                    &tokio_util::sync::CancellationToken::new(),
-                )
-            })
-            .await??;
-            let _ = EXE_IDENTITY.set((exe, identity.bytes.clone(), identity.sha256.clone()));
-            (identity.bytes, identity.sha256)
-        };
+        let bytes = std::fs::metadata(&exe)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+            .to_string();
+        let build = shared_build_id();
         tracing::info!(elapsed_ms=identity_started.elapsed().as_millis(), executable_bytes=%bytes, "Executable identity read completed");
-        Self::from_identity(root, components, profile, sha256, lifetime)
+        Self::from_identity(root, components, profile, build, lifetime)
     }
     fn from_identity(
         root: PathBuf,

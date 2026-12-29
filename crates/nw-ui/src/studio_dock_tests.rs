@@ -277,6 +277,10 @@ fn pointer_click(ctx: &egui::Context, app: &mut WizApp, pos: Pos2) {
 fn clicking_dock_tabs_and_palette_rows_switches_state_cleanly() {
     let (ctx, mut app) = new_app();
     run_frame(&ctx, 1280.0, 800.0, vec![], &mut app);
+    // In default Editing mode, top-center shows clean single `Program` tab;
+    // switch to Color preset so Video Scopes and Color Grading tabs are exposed.
+    app.dock.apply_preset(WorkspacePreset::Color);
+    run_frame(&ctx, 1280.0, 800.0, vec![], &mut app);
 
     for (label, expected) in [
         ("Video Scopes", TopRightTab::Scopes),
@@ -322,4 +326,52 @@ fn clicking_dock_tabs_and_palette_rows_switches_state_cleanly() {
     pointer_click(&ctx, &mut app, ws_pos);
     assert!(!app.palette.open, "palette must close after row click");
     assert_eq!(app.dock.workspace, WorkspacePreset::Color);
+}
+
+#[test]
+fn default_editing_workspace_renders_centered_title_and_clean_program_tab() {
+    let (ctx, mut app) = new_app();
+    // Run two frames so the cached titlebar gap (`left_end` / `right_start`) reflects Help's rect.
+    run_frame(&ctx, 1440.0, 900.0, vec![], &mut app);
+    let mut out = ctx.run_ui(input(1440.0, 900.0, vec![]), |ui| app.draw_ui(ui));
+    let has_title = out
+        .shapes
+        .iter()
+        .any(|s| find_text_in_shape(&s.shape, "Numera Wiz – Demo Project").is_some());
+    let has_program = out
+        .shapes
+        .iter()
+        .any(|s| find_text_in_shape(&s.shape, "Program").is_some());
+    let has_scopes = out
+        .shapes
+        .iter()
+        .any(|s| find_text_in_shape(&s.shape, "Video Scopes").is_some());
+    let has_color_grading = out
+        .shapes
+        .iter()
+        .any(|s| find_text_in_shape(&s.shape, "Color Grading").is_some());
+    out.textures_delta.clear();
+    assert!(
+        has_title,
+        "Centered project title must render inside the top title bar"
+    );
+    assert!(has_program, "Default Editing mode must show Program tab");
+    assert!(
+        !has_scopes && !has_color_grading,
+        "Default Editing mode must keep top-center tab bar uncluttered"
+    );
+    let v1_aurora = app
+        .demo
+        .clips
+        .iter()
+        .find(|c| c.id == 2)
+        .expect("V1 clip 2");
+    let a1_aurora = app
+        .demo
+        .clips
+        .iter()
+        .find(|c| c.id == 102)
+        .expect("A1 clip 102");
+    assert!(!v1_aurora.has_cross_dissolve);
+    assert!(a1_aurora.has_cross_dissolve);
 }

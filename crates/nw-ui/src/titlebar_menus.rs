@@ -228,7 +228,7 @@ impl WizApp {
                     act = Some(MenuAct::OpenEvents);
                 }
             });
-            inline_menu_button(ui, t, "Help", mark_open, |ui| {
+            let help_resp = inline_menu_button(ui, t, "Help", mark_open, |ui| {
                 if menu_item(ui, true, "Donate / Support Numera Wiz…", "") {
                     act = Some(MenuAct::OpenDonate);
                 }
@@ -240,7 +240,7 @@ impl WizApp {
                     act = Some(MenuAct::OpenAbout);
                 }
             });
-            help_max_x = ui.min_rect().max.x;
+            help_max_x = help_resp.rect.max.x;
         });
 
         // V13-BACKLOG-002: dismiss open modals whenever any top menu dropdown opens.

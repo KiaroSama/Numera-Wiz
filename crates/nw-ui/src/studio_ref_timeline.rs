@@ -19,9 +19,63 @@ use eframe::egui::{
 
 fn clip_header_color(track: ClipTrack) -> Color32 {
     match track {
-        ClipTrack::V1 | ClipTrack::A1 => Color32::from_rgb(0x26, 0x60, 0x80),
-        ClipTrack::V2 => Color32::from_rgb(0x94, 0x4b, 0x1e),
-        ClipTrack::A2 => Color32::from_rgb(0x44, 0x6b, 0x20),
+        ClipTrack::V1 | ClipTrack::A1 => Color32::from_rgb(0x23, 0x5c, 0x7b),
+        ClipTrack::V2 => Color32::from_rgb(0x88, 0x45, 0x1b),
+        ClipTrack::A2 => Color32::from_rgb(0x41, 0x67, 0x1e),
+    }
+}
+
+fn paint_smooth_waveform(painter: &egui::Painter, cr: Rect, is_a2: bool, clip_id: u32) {
+    let body_top = cr.min.y + 13.0;
+    let body_bot = cr.max.y - 1.0;
+    let body_h = (body_bot - body_top).max(6.0);
+    let mid_y = body_top + body_h * 0.5;
+    painter.line_segment(
+        [pos2(cr.min.x + 1.0, mid_y), pos2(cr.max.x - 1.0, mid_y)],
+        Stroke::new(0.8, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
+    );
+    let start_x = cr.min.x + 1.0;
+    let end_x = cr.max.x - 1.0;
+    if end_x - start_x < 4.0 {
+        return;
+    }
+    let phase = (clip_id as f32) * 1.37;
+    let fill = if is_a2 {
+        Color32::from_rgba_unmultiplied(0x5a, 0x86, 0x2c, 155)
+    } else {
+        Color32::from_rgba_unmultiplied(0x3a, 0x76, 0x94, 145)
+    };
+    let mut pts = Vec::with_capacity(((end_x - start_x) / 2.0) as usize + 4);
+    pts.push(pos2(start_x, body_bot));
+    let mut wx = start_x;
+    while wx < end_x {
+        let env = (0.48
+            + 0.26 * (wx * 0.035 + phase).sin()
+            + 0.16 * (wx * 0.08 + phase * 0.7).sin()
+            + 0.10 * (wx * 0.14 + phase * 1.9).cos())
+        .clamp(0.18, 1.0);
+        let h = if is_a2 {
+            (4.0 + env * 5.0).min(body_h - 2.0)
+        } else {
+            (3.0 + env * 8.0).min(body_h - 2.0)
+        };
+        pts.push(pos2(wx, (body_bot - h).max(body_top)));
+        wx += 2.0;
+    }
+    pts.push(pos2(
+        end_x,
+        (body_bot - if is_a2 { 5.0 } else { 4.0 }).max(body_top),
+    ));
+    pts.push(pos2(end_x, body_bot));
+    // Draw contiguous vertical quads so concave silhouettes render accurately on every backend.
+    for pair in pts[1..pts.len() - 1].windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        painter.add(Shape::convex_polygon(
+            vec![pos2(a.x, body_bot), a, b, pos2(b.x, body_bot)],
+            fill,
+            Stroke::NONE,
+        ));
     }
 }
 
@@ -76,18 +130,11 @@ impl WizApp {
                 t.row_selected
             },
         );
-        ui.painter().line_segment(
-            [
-                pos2(seq_tab_r.min.x, seq_tab_r.max.y - 1.0),
-                pos2(seq_tab_r.max.x, seq_tab_r.max.y - 1.0),
-            ],
-            Stroke::new(2.0, ACCENT_FILL),
-        );
         ui.painter().text(
             pos2(strip_r.min.x + 12.0, strip_r.center().y),
             egui::Align2::LEFT_CENTER,
             format!("×  {}", self.demo.active_sequence),
-            FontId::new(12.0, FontFamily::Name("Medium".into())),
+            FontId::new(11.5, FontFamily::Name("Medium".into())),
             t.text,
         );
         paint_svg_icon(
@@ -152,13 +199,41 @@ impl WizApp {
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(tip);
                         if active {
-                            ui.painter()
-                                .rect_filled(r, CornerRadius::same(3), ACCENT_FILL);
+                            ui.painter().rect_filled(
+                                r,
+                                CornerRadius::same(3),
+                                if dark {
+                                    Color32::from_rgb(0x30, 0x30, 0x34)
+                                } else {
+                                    t.row_selected
+                                },
+                            );
+                            ui.painter().rect_stroke(
+                                r,
+                                CornerRadius::same(3),
+                                Stroke::new(
+                                    1.0,
+                                    if dark {
+                                        Color32::from_rgb(0x4a, 0x4a, 0x50)
+                                    } else {
+                                        pane_border(dark)
+                                    },
+                                ),
+                                StrokeKind::Inside,
+                            );
                         } else if resp.hovered() {
                             ui.painter()
                                 .rect_filled(r, CornerRadius::same(3), t.row_selected);
                         }
-                        let col = if active { Color32::WHITE } else { t.text_dim };
+                        let col = if active {
+                            if dark {
+                                Color32::from_rgb(0xd4, 0xd4, 0xd8)
+                            } else {
+                                t.text
+                            }
+                        } else {
+                            t.text_dim
+                        };
                         paint_svg_icon(ctx, ui.painter(), r.shrink(3.5), icon, col);
                         if resp.clicked() {
                             match idx {
@@ -217,22 +292,14 @@ impl WizApp {
         }
 
         let pps = 26.0 * self.dock.timeline_zoom.clamp(0.4, 6.0);
-        // Clip ruler ticks, labels, markers, and render bar strictly to `ruler_r`.
+        // Clip ruler ticks, labels, markers, and slim yellow render bar strictly to `ruler_r`.
         let r_painter = ui.painter_at(ruler_r);
-        let render_y = ruler_r.max.y - 3.0;
+        let render_y = ruler_r.max.y - 2.0;
         let seg_w = (DEMO_SEQ_DURATION_S * pps).min(ruler_r.width());
         r_painter.rect_filled(
-            Rect::from_min_size(pos2(ruler_r.min.x, render_y), Vec2::new(seg_w * 0.35, 3.0)),
+            Rect::from_min_size(pos2(ruler_r.min.x, render_y), Vec2::new(seg_w, 2.0)),
             CornerRadius::ZERO,
-            Color32::from_rgb(0x4a, 0xa8, 0x56),
-        );
-        r_painter.rect_filled(
-            Rect::from_min_size(
-                pos2(ruler_r.min.x + seg_w * 0.35, render_y),
-                Vec2::new(seg_w * 0.65, 3.0),
-            ),
-            CornerRadius::ZERO,
-            Color32::from_rgb(0xd4, 0xb8, 0x3b),
+            Color32::from_rgb(0xc8, 0xa8, 0x34),
         );
 
         let max_s = (ruler_r.width() / pps).ceil() as i32;
@@ -315,11 +382,11 @@ impl WizApp {
                 Stroke::new(1.0, border_col),
             );
 
-            // Non-overlapping track header slots: [patch x+6..28] [lock x+34..48] [target x+54..76] [controls x+84..]
+            // Non-overlapping track header slots: [patch x+8..26] [lock x+33] [target x+48..66] [controls x+76..]
             if *patched {
                 let sp = Rect::from_min_size(
-                    pos2(hr.min.x + 6.0, hr.min.y + 9.0),
-                    Vec2::new(22.0, 28.0),
+                    pos2(hr.min.x + 8.0, hr.min.y + 6.0),
+                    Vec2::new(18.0, 34.0),
                 );
                 ui.painter()
                     .rect_filled(sp, CornerRadius::same(2), ACCENT_FILL);
@@ -327,26 +394,26 @@ impl WizApp {
                     sp.center(),
                     egui::Align2::CENTER_CENTER,
                     *code,
-                    FontId::new(10.0, FontFamily::Name("Medium".into())),
+                    FontId::new(9.0, FontFamily::Name("Medium".into())),
                     Color32::WHITE,
                 );
             }
             paint_svg_icon(
                 ctx,
                 ui.painter(),
-                Rect::from_center_size(pos2(hr.min.x + 41.0, hr.center().y), Vec2::splat(13.0)),
+                Rect::from_center_size(pos2(hr.min.x + 37.0, hr.center().y), Vec2::splat(12.5)),
                 UiIcon::Lock,
                 t.text_faint,
             );
             let tp =
-                Rect::from_min_size(pos2(hr.min.x + 54.0, hr.min.y + 9.0), Vec2::new(22.0, 28.0));
+                Rect::from_min_size(pos2(hr.min.x + 48.0, hr.min.y + 6.0), Vec2::new(18.0, 34.0));
             ui.painter()
                 .rect_filled(tp, CornerRadius::same(2), ACCENT_FILL);
             ui.painter().text(
                 tp.center(),
                 egui::Align2::CENTER_CENTER,
                 *code,
-                FontId::new(10.0, FontFamily::Name("Medium".into())),
+                FontId::new(9.0, FontFamily::Name("Medium".into())),
                 Color32::WHITE,
             );
 
@@ -355,7 +422,7 @@ impl WizApp {
                     ctx,
                     ui.painter(),
                     Rect::from_center_size(
-                        pos2(hr.min.x + 92.0, hr.min.y + 14.0),
+                        pos2(hr.min.x + 84.0, hr.min.y + 14.0),
                         Vec2::splat(13.5),
                     ),
                     UiIcon::Eye,
@@ -365,7 +432,7 @@ impl WizApp {
                     ctx,
                     ui.painter(),
                     Rect::from_center_size(
-                        pos2(hr.min.x + 114.0, hr.min.y + 14.0),
+                        pos2(hr.min.x + 106.0, hr.min.y + 14.0),
                         Vec2::splat(12.5),
                     ),
                     UiIcon::TrackSyncLock,
@@ -375,7 +442,7 @@ impl WizApp {
                     ctx,
                     ui.painter(),
                     Rect::from_center_size(
-                        pos2(hr.min.x + 136.0, hr.min.y + 14.0),
+                        pos2(hr.min.x + 128.0, hr.min.y + 14.0),
                         Vec2::splat(12.5),
                     ),
                     UiIcon::TrackKeyframes,
@@ -383,7 +450,7 @@ impl WizApp {
                 );
             } else {
                 ui.painter().text(
-                    pos2(hr.min.x + 86.0, hr.min.y + 14.0),
+                    pos2(hr.min.x + 78.0, hr.min.y + 14.0),
                     egui::Align2::LEFT_CENTER,
                     "M   S",
                     FontId::new(10.0, FontFamily::Name("Medium".into())),
@@ -393,7 +460,7 @@ impl WizApp {
                     ctx,
                     ui.painter(),
                     Rect::from_center_size(
-                        pos2(hr.min.x + 132.0, hr.min.y + 14.0),
+                        pos2(hr.min.x + 126.0, hr.min.y + 14.0),
                         Vec2::splat(13.0),
                     ),
                     UiIcon::TrackMic,
@@ -401,7 +468,7 @@ impl WizApp {
                 );
             }
             ui.painter().text(
-                pos2(hr.min.x + 86.0, hr.min.y + 32.0),
+                pos2(hr.min.x + 78.0, hr.min.y + 32.0),
                 egui::Align2::LEFT_CENTER,
                 *name,
                 FontId::new(10.5, FontFamily::Proportional),
@@ -412,7 +479,7 @@ impl WizApp {
                 Rect::from_min_max(pos2(ruler_r.min.x, ty), pos2(lane_max_x, ty + track_h));
             let lane_painter = ui.painter_at(lane_rect);
             let lane_bg = if dark {
-                Color32::from_rgb(0x16, 0x16, 0x18)
+                Color32::from_rgb(0x1b, 0x1b, 0x1d)
             } else {
                 Color32::from_rgb(0xdc, 0xdc, 0xde)
             };
@@ -462,47 +529,35 @@ impl WizApp {
                     {
                         let tex = self.demo.ensure_scene_thumb(ctx, scene).id();
                         let strip_h = (cr.height() - 14.0).max(8.0);
-                        let tile_w = (strip_h * 16.0 / 9.0).clamp(24.0, 48.0);
                         let clip_body = Rect::from_min_max(
                             pos2(cr.min.x + 1.0, cr.min.y + 13.0),
                             pos2(cr.max.x - 1.0, cr.max.y - 1.0),
                         );
+                        let thumb_w = (strip_h * 16.0 / 9.0)
+                            .clamp(32.0, 56.0)
+                            .min(clip_body.width());
                         let tp = lane_painter.with_clip_rect(clip_body.intersect(lane_rect));
-                        let mut tx = clip_body.min.x;
-                        while tx < clip_body.max.x {
-                            let tw = tile_w.min(clip_body.max.x - tx);
-                            let u_max = tw / tile_w;
-                            tp.image(
-                                tex,
-                                Rect::from_min_size(
-                                    pos2(tx, clip_body.min.y),
-                                    Vec2::new(tw, strip_h),
-                                ),
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(u_max, 1.0)),
-                                Color32::WHITE,
+                        tp.image(
+                            tex,
+                            Rect::from_min_size(clip_body.min, Vec2::new(thumb_w, strip_h)),
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        if thumb_w < clip_body.width() - 2.0 {
+                            let sep_x = clip_body.min.x + thumb_w;
+                            tp.line_segment(
+                                [pos2(sep_x, clip_body.min.y), pos2(sep_x, clip_body.max.y)],
+                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 95)),
                             );
-                            tx += tile_w;
                         }
                     }
                     if matches!(target_lane, ClipTrack::A1 | ClipTrack::A2) {
-                        let base_y = cr.max.y - 3.0;
-                        let mut wx = cr.min.x + 12.0;
-                        let wave_col = if target_lane == ClipTrack::A2 {
-                            Color32::from_rgb(0x88, 0xd4, 0x62)
-                        } else {
-                            Color32::from_rgb(0x6d, 0xc7, 0xe8)
-                        };
-                        while wx < cr.max.x - 2.0 {
-                            let h = 4.0 + (wx * 0.17).sin().abs() * 14.0;
-                            lane_painter.line_segment(
-                                [
-                                    pos2(wx, base_y),
-                                    pos2(wx, (base_y - h).max(cr.min.y + 14.0)),
-                                ],
-                                Stroke::new(1.0, wave_col.gamma_multiply(0.65)),
-                            );
-                            wx += 2.0;
-                        }
+                        paint_smooth_waveform(
+                            &lane_painter,
+                            cr,
+                            target_lane == ClipTrack::A2,
+                            clip.id,
+                        );
                         if target_lane == ClipTrack::A1 {
                             lane_painter.rect_filled(
                                 Rect::from_min_size(
@@ -551,22 +606,19 @@ impl WizApp {
                         lane_painter.rect_filled(
                             xr,
                             CornerRadius::ZERO,
-                            Color32::from_rgba_unmultiplied(20, 20, 22, 215),
+                            Color32::from_rgba_unmultiplied(48, 48, 54, 210),
                         );
+                        let dissolve_stroke = Stroke::new(1.0, Color32::from_rgb(0xc4, 0xc4, 0xca));
                         lane_painter.rect_stroke(
                             xr,
                             CornerRadius::ZERO,
-                            Stroke::new(1.0, Color32::WHITE),
+                            dissolve_stroke,
                             StrokeKind::Inside,
                         );
-                        lane_painter.line_segment(
-                            [xr.left_top(), xr.right_bottom()],
-                            Stroke::new(1.0, Color32::WHITE),
-                        );
-                        lane_painter.line_segment(
-                            [xr.right_top(), xr.left_bottom()],
-                            Stroke::new(1.0, Color32::WHITE),
-                        );
+                        lane_painter
+                            .line_segment([xr.left_top(), xr.right_bottom()], dissolve_stroke);
+                        lane_painter
+                            .line_segment([xr.right_top(), xr.left_bottom()], dissolve_stroke);
                     }
                     if selected {
                         lane_painter.rect_stroke(
@@ -682,6 +734,16 @@ impl WizApp {
             },
         );
         let span = (bar_r.width() * 0.28).clamp(48.0, 260.0);
+        let thumb_max_x = (bar_r.min.x + span).min(bar_r.max.x);
+        ui.painter().rect_filled(
+            Rect::from_min_max(bar_r.min, pos2(thumb_max_x, bar_r.max.y)),
+            CornerRadius::same(2),
+            if dark {
+                Color32::from_rgb(0x54, 0x54, 0x58)
+            } else {
+                Color32::from_rgb(0x9a, 0x9a, 0xa0)
+            },
+        );
         paint_ring_handle(
             ui.painter(),
             pos2(bar_r.min.x, bar_r.center().y),
@@ -690,7 +752,7 @@ impl WizApp {
         );
         paint_ring_handle(
             ui.painter(),
-            pos2((bar_r.min.x + span).min(bar_r.max.x), bar_r.center().y),
+            pos2(thumb_max_x, bar_r.center().y),
             panel_bg(dark),
             t.text_dim,
         );
