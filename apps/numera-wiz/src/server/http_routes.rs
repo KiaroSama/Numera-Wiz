@@ -437,7 +437,7 @@ async fn dispatch(
 }
 async fn health(State(owner): State<Arc<Owner>>) -> Json<Value> {
     Json(
-        json!({"product":"Numera Wiz","epoch":owner.record.epoch,"root_id":owner.record.root_id,"build":owner.record.build,"registry":owner.record.registry,"ui_source":crate::web_assets::UI_SOURCE}),
+        json!({"product":"Numera Wiz","epoch":owner.record.epoch,"root_id":owner.record.root_id,"build":owner.record.build,"release_id":owner.record.release_id,"registry":owner.record.registry,"ui_source":crate::web_assets::UI_SOURCE}),
     )
 }
 pub(super) async fn credential(

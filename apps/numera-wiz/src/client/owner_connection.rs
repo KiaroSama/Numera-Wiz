@@ -352,6 +352,7 @@ impl NativeClient {
                     if identity["epoch"] != record.epoch
                         || identity["root_id"] != record.root_id
                         || identity["build"] != record.build
+                        || identity["release_id"].as_str() != record.release_id.as_deref()
                         || identity["registry"] != record.registry
                     {
                         return Err(nw_domain::DomainError::new(
@@ -360,7 +361,14 @@ impl NativeClient {
                         )
                         .into());
                     }
-                    if record.build != self.build || record.registry != registry_fingerprint() {
+                    let same_release =
+                        record.release_id.as_deref() == Some(self.release_id.as_str());
+                    let same_binary = if same_release {
+                        true
+                    } else {
+                        record.build == self.exe_build().await?
+                    };
+                    if !same_binary || record.registry != registry_fingerprint() {
                         return Err(nw_domain::DomainError::new("OWNER_VERSION_CONFLICT", "Another build owns this root; let its jobs/clients drain before updating").into());
                     }
                     if !self
@@ -623,6 +631,7 @@ pub(super) async fn verify_fresh_attachment_deadline() {
         root_id: "timely-owner-root".into(),
         epoch: "timely-owner-epoch".into(),
         build: "fixture-build".into(),
+        release_id: None,
         registry: registry_fingerprint(),
         port: 1,
         bearer: "fixture-bearer".into(),

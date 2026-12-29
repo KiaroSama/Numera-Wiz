@@ -39,6 +39,7 @@ async fn verify_stop_during_attachment() {
         root_id: "native-stop-root".into(),
         epoch: "native-stop-epoch".into(),
         build: build.into(),
+        release_id: None,
         registry: registry_fingerprint(),
         port,
         bearer: BEARER.into(),

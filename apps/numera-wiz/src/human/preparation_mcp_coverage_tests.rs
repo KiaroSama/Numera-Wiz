@@ -121,6 +121,7 @@ fn orec(d: &Path, port: u16) -> OwnerRecord {
         root_id: "cov-r".into(),
         epoch: "cov-e".into(),
         build: "cov-b".into(),
+        release_id: None,
         registry: registry_fingerprint(),
         port,
         bearer: "cov-t".into(),

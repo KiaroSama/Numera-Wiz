@@ -198,12 +198,20 @@ pub async fn run_owner(
     nw_platform::logging::bind_owner(service.store.root_id(), &service.epoch)?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
-    let build = crate::client::shared_build_id();
+    let exe = std::env::current_exe()?;
+    let build = tokio::task::spawn_blocking(move || {
+        nw_platform::files::identity(&exe, &CancellationToken::new()).inspect_err(|error| {
+            tracing::error!(stage = "executable_identity", code = %error.code, "Owner startup stage failed");
+        })
+    })
+    .await??
+    .sha256;
     let record = OwnerRecord {
         canonical_root: nw_platform::files::path_text(&root)?,
         root_id: service.store.root_id().into(),
         epoch: service.epoch.clone(),
         build,
+        release_id: Some(crate::client::shared_build_id()),
         registry: registry_fingerprint(),
         port,
         bearer: format!(

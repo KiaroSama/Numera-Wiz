@@ -421,6 +421,7 @@ async fn delayed_scoped_rejections() {
             root_id: "fixture-root".into(),
             epoch: "fixture-epoch".into(),
             build: "fixture-build".into(),
+            release_id: None,
             registry: registry_fingerprint(),
             port: listener.local_addr().unwrap().port(),
             bearer: "fixture-bootstrap".into(),
@@ -543,4 +544,13 @@ async fn delayed_scoped_rejections() {
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }
+}
+
+#[test]
+fn shared_build_id_is_deterministic_sha256_hex() {
+    let a = super::shared_build_id();
+    let b = super::shared_build_id();
+    assert_eq!(a, b);
+    assert_eq!(a.len(), 64);
+    assert!(a.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }

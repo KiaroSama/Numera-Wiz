@@ -204,6 +204,8 @@ pub struct OwnerRecord {
     pub root_id: String,
     pub epoch: String,
     pub build: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<String>,
     pub registry: String,
     pub port: u16,
     pub bearer: String,
@@ -219,7 +221,8 @@ pub struct NativeClient {
     native_picture_attachment: Arc<Mutex<()>>,
     credential: Arc<CredentialSession>,
     binding: Arc<Mutex<SessionBinding>>,
-    build: String,
+    build: Arc<tokio::sync::OnceCell<String>>,
+    release_id: String,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClientLifetime {
@@ -448,16 +451,51 @@ impl NativeClient {
     ) -> Result<Self> {
         std::fs::create_dir_all(&root)?;
         let root = std::fs::canonicalize(root)?;
-        let exe = std::env::current_exe()?;
-        let identity_started = std::time::Instant::now();
-        let bytes = std::fs::metadata(&exe)
-            .map(|meta| meta.len())
-            .unwrap_or(0)
-            .to_string();
-        let build = shared_build_id();
-        tracing::info!(elapsed_ms=identity_started.elapsed().as_millis(), executable_bytes=%bytes, "Executable identity read completed");
-        Self::from_identity(root, components, profile, build, lifetime)
+        Ok(Self {
+            root,
+            components,
+            profile,
+            http: credential_issuance::owner_http_builder().build()?,
+            cached: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "desktop")]
+            native_picture_attachment: Arc::new(Mutex::new(())),
+            credential: Arc::new(CredentialSession::new(lifetime)),
+            binding: Arc::new(Mutex::new(SessionBinding::default())),
+            build: Arc::new(tokio::sync::OnceCell::new()),
+            release_id: shared_build_id(),
+        })
     }
+    pub(super) async fn exe_build(&self) -> Result<&str> {
+        self.build
+            .get_or_try_init(|| async {
+                let exe = std::env::current_exe()?;
+                let identity_started = std::time::Instant::now();
+                static EXE_IDENTITY: std::sync::OnceLock<(std::path::PathBuf, String, String)> =
+                    std::sync::OnceLock::new();
+                let (bytes, sha256) = if let Some((cached_path, bytes, sha)) = EXE_IDENTITY.get()
+                    && *cached_path == exe
+                {
+                    (bytes.clone(), sha.clone())
+                } else {
+                    let exe_clone = exe.clone();
+                    let identity = tokio::task::spawn_blocking(move || {
+                        nw_platform::files::identity(
+                            &exe_clone,
+                            &tokio_util::sync::CancellationToken::new(),
+                        )
+                    })
+                    .await??;
+                    let _ =
+                        EXE_IDENTITY.set((exe, identity.bytes.clone(), identity.sha256.clone()));
+                    (identity.bytes, identity.sha256)
+                };
+                tracing::info!(elapsed_ms=identity_started.elapsed().as_millis(), executable_bytes=%bytes, "Executable identity read completed");
+                Ok::<String, anyhow::Error>(sha256)
+            })
+            .await
+            .map(String::as_str)
+    }
+    #[cfg(test)]
     fn from_identity(
         root: PathBuf,
         components: Option<PathBuf>,
@@ -475,7 +513,8 @@ impl NativeClient {
             native_picture_attachment: Arc::new(Mutex::new(())),
             credential: Arc::new(CredentialSession::new(lifetime)),
             binding: Arc::new(Mutex::new(SessionBinding::default())),
-            build,
+            build: Arc::new(tokio::sync::OnceCell::from(build)),
+            release_id: shared_build_id(),
         })
     }
     #[cfg(test)]

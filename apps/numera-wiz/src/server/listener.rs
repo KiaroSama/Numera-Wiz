@@ -441,6 +441,7 @@ mod tests {
                 root_id: service.store.root_id().into(),
                 epoch: service.epoch.clone(),
                 build: "test".into(),
+                release_id: None,
                 registry: registry_fingerprint(),
                 port: private_port,
                 bearer: "private-test".into(),

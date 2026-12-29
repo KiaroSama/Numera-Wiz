@@ -71,6 +71,7 @@ async fn test_owner() -> (tempfile::TempDir, Arc<Owner>, String, String) {
         root_id: service.store.root_id().into(),
         epoch: service.epoch.clone(),
         build: "unit".into(),
+        release_id: None,
         registry: registry_fingerprint(),
         port,
         bearer: "private-owner-token".into(),

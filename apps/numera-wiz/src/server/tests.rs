@@ -24,6 +24,7 @@ pub(super) async fn actual_http_checks_host_origin_bearer_and_profile() {
         root_id: service.store.root_id().into(),
         epoch: service.epoch.clone(),
         build: "unit".into(),
+        release_id: None,
         registry: registry_fingerprint(),
         port,
         bearer: "private-owner-token".into(),
