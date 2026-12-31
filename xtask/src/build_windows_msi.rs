@@ -118,6 +118,18 @@ fn find_signtool() -> Result<PathBuf> {
     bail!("Windows SDK signtool.exe ({sig_arch}) is missing.")
 }
 
+/// Strip Windows `\\?\` verbatim prefix from canonicalized paths so .NET `System.Uri` in WiX v5 accepts them.
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
     let cfg = parse_args(args)?;
     let version = validate_semver(&cfg.tag)?;
@@ -126,16 +138,17 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
     } else {
         "x64"
     };
-    let bin_dir = cfg.bin_dir.canonicalize().context("resolve --bin-dir")?;
+    let bin_dir = strip_verbatim(&cfg.bin_dir.canonicalize().context("resolve --bin-dir")?);
     fs::create_dir_all(&cfg.out_dir)?;
-    let out_dir = cfg.out_dir.canonicalize().context("resolve --out-dir")?;
+    let out_dir = strip_verbatim(&cfg.out_dir.canonicalize().context("resolve --out-dir")?);
+    let root_clean = strip_verbatim(&root.canonicalize().unwrap_or_else(|_| root.to_path_buf()));
     let product_code = deterministic_product_code(&cfg.tag, &cfg.platform);
 
     let stage_tmp = tempfile::Builder::new()
         .prefix(&format!("msi-stage-{}-", cfg.platform))
         .tempdir()
         .context("create MSI staging tempdir")?;
-    let stage = stage_tmp.path();
+    let stage = strip_verbatim(stage_tmp.path());
     for name in ["Numera Wiz.exe", "Numera-Wiz-cli.exe", "Uninstall.exe"] {
         let src = bin_dir.join(name);
         ensure!(
@@ -172,7 +185,7 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
         ])
         .status();
 
-    let wxs_path = root.join("installer/windows/Numera-Wiz.wxs");
+    let wxs_path = root_clean.join("installer/windows/Numera-Wiz.wxs");
     let msi_path = out_dir.join(format!("Numera-Wiz-{}-{}.msi", cfg.tag, cfg.platform));
     if msi_path.exists() {
         fs::remove_file(&msi_path)?;
@@ -194,7 +207,7 @@ pub fn run(root: &Path, args: Vec<String>) -> Result<()> {
             "-d",
             &format!("StageDir={}", stage.display()),
             "-d",
-            &format!("RepoRoot={}", root.display()),
+            &format!("RepoRoot={}", root_clean.display()),
             "-o",
         ])
         .arg(&msi_path)
