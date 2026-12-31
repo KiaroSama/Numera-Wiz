@@ -488,6 +488,15 @@ jobs:
                 }
               } finally { Remove-Item -LiteralPath $tampered -Force }
             }
+            $null = New-Item -ItemType Directory -Force 'dist'
+            & cargo run --locked -p xtask -- build-windows-msi --tag $env:EFFECTIVE_TAG --platform $env:PLATFORM --bin-dir 'unsigned/bin' --out-dir 'dist' --sign-thumbprint $cert.Thumbprint
+            if ($LASTEXITCODE -ne 0) { throw "xtask build-windows-msi failed with exit code $LASTEXITCODE" }
+            $msiPath = "dist/Numera-Wiz-$env:EFFECTIVE_TAG-$env:PLATFORM.msi"
+            $msiSig = Get-AuthenticodeSignature -LiteralPath $msiPath
+            $msiOk = $msiSig.Status -eq 'Valid' -or ($msiSig.Status -eq 'UnknownError' -and $msiSig.StatusMessage -ceq $untrustedRoot)
+            if (-not $msiOk -or $msiSig.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or -not $msiSig.TimeStamperCertificate) {
+              throw "Authenticode verification failed for $($msiPath) ($($msiSig.Status)): $($msiSig.StatusMessage)"
+            }
           } finally {
             if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue }
           }
@@ -564,46 +573,6 @@ jobs:
           $cliArchive = "dist/Numera-Wiz-cli-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
           New-VerifiedArchive -Stage $cliStage -Archive $cliArchive `
             -ExpectedBins @("bin/Numera-Wiz-cli$suffix") -RequireLogo $false
-          if ($IsWindows) {
-            & cargo run --locked -p xtask -- build-windows-msi --tag $env:EFFECTIVE_TAG --platform $env:PLATFORM --bin-dir 'unsigned/bin' --out-dir 'dist'
-            if ($LASTEXITCODE -ne 0) { throw "xtask build-windows-msi failed with exit code $LASTEXITCODE" }
-            $msiPath = "dist/Numera-Wiz-$env:EFFECTIVE_TAG-$env:PLATFORM.msi"
-            $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
-            if (Test-Path -LiteralPath $pfx -PathType Leaf) {
-              $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
-              $sigArch = $env:RUNNER_ARCH.ToLowerInvariant()
-              $signtool = Get-ChildItem -LiteralPath $sdk -Directory |
-                Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
-                Sort-Object { [version]$_.Name } -Descending |
-                ForEach-Object { Join-Path $_.FullName "$sigArch/signtool.exe" } |
-                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-                Select-Object -First 1
-              if (-not $signtool) { throw "Windows SDK SignTool ($sigArch) is missing." }
-              $securePassword = ConvertTo-SecureString -String $env:NUMERA_SIGNING_PASSWORD -AsPlainText -Force
-              Remove-Item Env:NUMERA_SIGNING_PASSWORD
-              try {
-                $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePassword | Select-Object -First 1
-              } finally { $securePassword.Dispose() }
-              try {
-                if (Test-Path -LiteralPath 'docs/signing/publisher.json' -PathType Leaf) {
-                  $publisher = Get-Content -LiteralPath 'docs/signing/publisher.json' -Raw -Encoding utf8 | ConvertFrom-Json
-                  if ($cert.Thumbprint -ne $publisher.certificate_thumbprint) {
-                    throw 'Signing PFX does not match pinned docs/signing/publisher.json thumbprint.'
-                  }
-                }
-                & $signtool sign /fd SHA256 /d 'Numera Wiz' /s My /sha1 $cert.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $msiPath *> $null
-                if ($LASTEXITCODE -ne 0) { throw "Authenticode signing or timestamping failed for $msiPath" }
-                $untrustedRoot = [ComponentModel.Win32Exception]::new([int]0x800B0109).Message
-                $sig = Get-AuthenticodeSignature -LiteralPath $msiPath
-                $valid = $sig.Status -eq 'Valid' -or ($sig.Status -eq 'UnknownError' -and $sig.StatusMessage -ceq $untrustedRoot)
-                if (-not $valid -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or -not $sig.TimeStamperCertificate) {
-                  throw "Authenticode verification failed for $($msiPath) ($($sig.Status)): $($sig.StatusMessage)"
-                }
-              } finally {
-                if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue }
-              }
-            }
-          }
 
       - name: Sign archives with detached RSA-SHA256 signature and verify tamper rejection
         shell: bash
