@@ -1,6 +1,6 @@
 # Future Android Architecture Plan
 
-> **Current status:** Planning boundary only. Numera Wiz `v1.1.0` ships **no Android binary, APK, or Android CI build**. Supported `v1.1.0` targets are 64-bit Windows and Linux plus the standalone Web WASM bundle.
+> **Current status:** Planning boundary only. Numera Wiz `v2.0.0` ships **no Android binary, APK, or Android CI build**. Supported `v2.0.0` targets are 64-bit Windows and Linux plus the standalone Web UI bundle.
 
 ## Goal
 
@@ -14,7 +14,7 @@ When Android support is prioritized in a future milestone, reuse the existing pu
 | `crates/nw-store` | Reusable once storage path and filesystem lock behavior are verified on Android app-private storage |
 | `crates/nw-engine` | Contract-reusable (`LoweredEffect`, plan hashing, `streamhash` parsing); subprocess execution must adapt to Android sandboxing |
 | `crates/nw-platform` | Needs a dedicated Android adapter for app-private directories, background limits, and safe process/IPC handling |
-| `crates/nw-ui` | Can evaluate `egui`/`eframe` touch ergonomics or a thin native Kotlin shell talking to the same owner command protocol |
+| `apps/studio-web` | Can wrap the Next.js static export inside Tauri v2 Mobile (Android) talking to the same owner command protocol |
 
 ## Open engineering constraints
 

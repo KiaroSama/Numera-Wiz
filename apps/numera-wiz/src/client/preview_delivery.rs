@@ -11,7 +11,7 @@ use nw_domain::{
         SegmentPlayback, program_delivery::from_manifest, source_delivery,
     },
 };
-#[cfg(feature = "desktop")]
+#[cfg(all(test, feature = "desktop"))]
 pub(super) use program::ProgramMonitorConnection;
 use reqwest::{StatusCode, header};
 use serde_json::Value;

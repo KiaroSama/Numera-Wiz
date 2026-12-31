@@ -6,14 +6,14 @@ Numera Wiz ships signed WiX v5 `.msi` installers (supporting custom install dire
 
 | Edition | Archive | Contents |
 | --- | --- | --- |
-| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.7.0-windows-x64.zip`, `Numera-Wiz-v1.7.0-windows-arm64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded WASM UI, logo, docs, and skills (no bundled FFmpeg) |
-| Windows Installer & Uninstaller | `Numera-Wiz-v1.7.0-windows-x64.msi`, `Numera-Wiz-v1.7.0-windows-arm64.msi` | Signed WiX v5 `.msi` (`WixUI_InstallDir`) with custom install directory, Start Menu shortcuts, signed `Uninstall.exe`, and Control Panel entry |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.7.0-windows-x64.zip`, `Numera-Wiz-cli-v1.7.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.7.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
+| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v2.0.0-windows-x64.zip`, `Numera-Wiz-v2.0.0-windows-arm64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded Next.js UI, logo, docs, and skills (no bundled FFmpeg) |
+| Windows Installer & Uninstaller | `Numera-Wiz-v2.0.0-windows-x64.msi`, `Numera-Wiz-v2.0.0-windows-arm64.msi` | Signed WiX v5 `.msi` (`WixUI_InstallDir`) with custom install directory, Start Menu shortcuts, signed `Uninstall.exe`, and Control Panel entry |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v2.0.0-windows-x64.zip`, `Numera-Wiz-cli-v2.0.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
+| Standalone Web UI | `Numera-Wiz-v2.0.0-web.zip` | Browser UI compiled from `apps/studio-web` |
 
-All four surfaces (Desktop GUI, Web WASM, `Numera-Wiz-cli.exe`, and MCP) stay synchronized on the same command registry. See [ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md).
+All four surfaces (Desktop GUI, Web UI, `Numera-Wiz-cli.exe`, and MCP) stay synchronized on the same command registry. See [ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md).
 
-macOS targets are not shipped in v1.7.0.
+macOS targets are not shipped in v2.0.0.
 
 ## System requirements
 
@@ -31,7 +31,7 @@ Download the installer or archive for your architecture plus `SHA256SUMS`, the m
 Run in PowerShell 7 (`pwsh`):
 
 ```powershell
-$archive = '.\Numera-Wiz-v1.7.0-windows-x64.zip'
+$archive = '.\Numera-Wiz-v2.0.0-windows-x64.zip'
 Get-FileHash -Algorithm SHA256 $archive
 Select-String -Path '.\SHA256SUMS' -SimpleMatch (Split-Path -Leaf $archive)
 ```
@@ -55,7 +55,7 @@ Expected output: `Verified OK`. Public verification metadata (publisher `KiaroSa
 Option A — MSI installer (supports custom folder):
 
 ```powershell
-msiexec /i '.\Numera-Wiz-v1.7.0-windows-x64.msi' INSTALLFOLDER="D:\Apps\Numera Wiz"
+msiexec /i '.\Numera-Wiz-v2.0.0-windows-x64.msi' INSTALLFOLDER="D:\Apps\Numera Wiz"
 ```
 
 Option B — Portable zip:
@@ -135,7 +135,7 @@ See [Agent setup](../agents/setup.md) for scoped profiles and loopback HTTP MCP.
 
 ## Local browser mode
 
-Serve the embedded `egui` WASM UI on loopback port `1578`:
+Serve the embedded Next.js UI on loopback port `1578`:
 
 ```powershell
 & 'C:\Apps\Numera-Wiz\bin\Numera Wiz.exe' --data-dir 'C:\Media\NumeraData' serve --port 1578 --open-browser

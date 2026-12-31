@@ -1,22 +1,22 @@
 ---
 name: numera-wiz
-description: Pure Rust + FFmpeg media editor and utility suite with 100% parity across Numera Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI), and MCP bridge (stdio and Streamable HTTP on port 1578).
+description: Rust + Tauri v2 + Next.js 16 + wgpu 31 + FFmpeg media editor and utility suite with 100% parity across Numera Wiz (Desktop & Web Studio), Numera-Wiz-cli (dedicated agent CLI), and MCP bridge (stdio and Streamable HTTP on port 1578).
 license: GPL-3.0-or-later
-compatibility: Requires Numera Wiz or Numera-Wiz-cli v1.7.0 on the same machine. MCP use requires a client that can launch local stdio servers or connect to the loopback Streamable HTTP bridge on port 1578.
+compatibility: Requires Numera Wiz or Numera-Wiz-cli v2.0.0 on the same machine. MCP use requires a client that can launch local stdio servers or connect to the loopback Streamable HTTP bridge on port 1578.
 metadata:
-  version: "1.7.0"
+  version: "2.0.0"
 ---
 
 # Numera Wiz
 
-Use the installed Numera Wiz v1.7.0 executable. Prefer **`Numera-Wiz-cli`**
+Use the installed Numera Wiz v2.0.0 executable. Prefer **`Numera-Wiz-cli`**
 (`Numera-Wiz-cli.exe` on Windows) for headless agent CLI commands and MCP
 connections; it never opens a GUI window and prints help when called with no
 subcommand. The main **`Numera Wiz`** binary (`Numera Wiz.exe` on Windows)
-provides the Desktop Studio GUI, embedded offline Web WASM UI
+provides the Tauri v2 + `wgpu 31` Desktop Studio GUI, embedded offline Next.js 16 Web Studio UI
 (`Numera-Wiz-cli serve`), and the identical CLI and MCP command set.
 
-All four surfaces — Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP (`bridge`
+All four surfaces — Desktop GUI, Web Studio, `Numera-Wiz-cli`, and MCP (`bridge`
 over stdio or loopback Streamable HTTP on port `1578`) — stay permanently at
 100% parity through the shared `ACTIVE_COMMANDS` registry (see
 [ADR-0001](../../docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). Every
@@ -27,10 +27,10 @@ For platform-targeted editing recipes (probe -> dry-run plan -> review
 effective FFmpeg command -> execute -> verify output) and export templates, pair
 this skill with `numera-wiz-ffmpeg`.
 
-## What v1.7.0 provides
+## What v2.0.0 provides
 
-- **Studio UI:** Tokenized `egui/eframe` workspace with a unified 38 px custom title bar, inline `File..Help` menus, built-in `Numera Wiz – Demo Project` (`Ocean_Sunset.mp4`, amber bins, FFmpeg demo media export), Preferences (`Ctrl+,`), 14 palettes + custom hex, 11 accent swatches, `14 px` default font (`Inter`, `JetBrains Mono`, `Vazirmatn`), 17 grouped vector tools with live `Alt` zoom indicator, EN/FA layout-independent shortcuts, 3-column Export Studio, Help -> Donate wallet dialog, unsaved-exit guard, `Uninstall.exe`, and AccessKit semantics.
-- **Format & preferences commands:** `media.formats.list` (34 FFmpeg 9.1 self-contained families), `ui.preferences.get`, and `ui.preferences.set` synchronized across GUI, Web WASM, CLI, and MCP.
+- **Studio UI:** Tokenized `Tauri v2 + Next.js 16 + strict TypeScript + Tailwind CSS v4 + wgpu 31 (DX12 / Vulkan)` workspace with a unified 38 px custom title bar, inline `File..Help` menus, built-in `Numera Wiz – Demo Project` (`Ocean_Sunset.mp4`, amber bins, FFmpeg demo media export), Preferences (`Ctrl+,`), 14 palettes + custom hex, 11 accent swatches, `14 px` default font (`Inter`, `JetBrains Mono`, `Vazirmatn`), 15 grouped vector tools with live `Alt` zoom indicator, EN/FA layout-independent shortcuts, centered 3-column Export Studio, Help -> Donate wallet dialog, unsaved-exit guard, `Uninstall.exe`, and accessible ARIA/UIA semantics.
+- **Format & preferences commands:** `media.formats.list` (34 FFmpeg 9.1 self-contained families), `ui.preferences.get`, and `ui.preferences.set` synchronized across GUI, Web Studio (Next.js static export), CLI, and MCP.
 - **FFmWiz F01–F15 workflow families:**
   - `F01` Interactive encode & subordinate outputs (`media.encode`, `timeline.render`, `timeline.gif`, `timeline.boomerang`, `timeline.thumbnail`)
   - `F02` Configuration execution (`config.import.ffmwiz`, `jobs.plan`, `jobs.submit`)
@@ -65,7 +65,7 @@ installed binary and active profile before calling any operation.
 
 ## Direct CLI Quick Reference for Agents (`Numera-Wiz-cli`)
 
-Every GUI and Web WASM feature is exposed directly by `Numera-Wiz-cli`
+Every Desktop GUI and Web Studio feature is exposed directly by `Numera-Wiz-cli`
 (`Numera-Wiz-cli.exe` on Windows) and identically by MCP. Pass `--data-dir
 "/absolute/numera-data"` and `--access-profile PROFILE` (default `agent` for
 discovery; named operator profile for media work). Add `--help` to any command

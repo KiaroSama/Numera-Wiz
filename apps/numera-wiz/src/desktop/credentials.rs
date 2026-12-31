@@ -12,6 +12,8 @@ use std::{
 use tokio::{runtime::Handle, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) type Reply = Box<dyn FnOnce(std::result::Result<Response, String>) + Send>;
+
 #[derive(Default)]
 pub(crate) struct Delivery(Mutex<Option<JoinHandle<()>>>);
 
@@ -32,7 +34,7 @@ impl Delivery {
         client: NativeClient,
         request: Request,
         output: Option<PathBuf>,
-        reply: nw_ui::Reply,
+        reply: Reply,
     ) {
         if client.profile.is_some() || !credential_file::is_issue(&request.command.id) {
             reply(Ok(denied(&request)));

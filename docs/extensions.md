@@ -1,6 +1,6 @@
 # Extending Commands and Effects
 
-Every command and media effect in Numera Wiz follows one shared contract across Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP ([ADR-0001](adr/0001-surface-parity-gui-web-cli-mcp.md)). Never add a private handler or UI-only action.
+Every command and media effect in Numera Wiz follows one shared contract across Desktop GUI, embedded Web UI, `Numera-Wiz-cli`, and MCP ([ADR-0001](adr/0001-surface-parity-gui-web-cli-mcp.md)). Never add a private handler or UI-only action.
 
 ## Adding a new command
 
@@ -22,8 +22,8 @@ Follow this exact order from domain core to verification:
    - Wire command dispatch inside the local owner service with `Principal` authorization, `expected_revision` checks, and `redb` / atomic mandate JSON persistence as needed.
    - Reuse existing error codes (`VALIDATION_ERROR`, `INVALID_RANGE`, `RESOURCE_LIMIT`, `CAPABILITY_UNAVAILABLE`, etc.).
 
-4. **`crates/nw-ui`:**
-   - Expose the action in the shared `eframe`/`egui` Studio interface compiled for both desktop and Web WASM. Call the owner service using typed requests; never spawn FFmpeg from UI code.
+4. **`apps/studio-web`:**
+   - Expose the action in the shared `Tauri v2 + Next.js 16 Studio interface compiled for both desktop and embedded Web UI. Call the owner service using typed requests; never spawn FFmpeg from UI code.
 
 5. **`apps/numera-wiz` (CLI):**
    - Add matching subcommand wiring in `apps/numera-wiz/src/cli_args.rs` and `human/` handlers for both `Numera-Wiz` and `Numera-Wiz-cli`.

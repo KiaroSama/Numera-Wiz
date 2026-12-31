@@ -1,6 +1,6 @@
-# Browser edition (Web WASM)
+# Browser edition (embedded Web UI)
 
-Numera Wiz compiles the shared `nw-ui` crate into a static WebAssembly bundle served directly by the local `Numera-Wiz` executable.
+Numera Wiz compiles the shared `apps/studio-web` crate into a static WebAssembly bundle served directly by the local `Numera-Wiz` executable.
 
 **No `ffmpeg.wasm` runs in the browser.** All probing, GPU acceleration, timeline rendering, stream cleanup, and encoding execute on the local Rust + FFmpeg `9.1` engine on your machine. The browser is strictly a paired UI client talking over loopback HTTP (`127.0.0.1`).
 
@@ -28,7 +28,7 @@ A busy port returns `PORT_IN_USE` instead of switching ports silently. Pass `--p
 
 ## Standalone web bundle
 
-`Numera-Wiz-v1.1.0-web.zip` packages the same static WASM assets compiled from `nw-ui`. In normal local use, `Numera-Wiz serve` serves the matching assets embedded right inside the binary (`apps/numera-wiz/src/web_assets.rs`) so UI version and backend `registry_fingerprint()` always match.
+`Numera-Wiz-v2.0.0-web.zip` packages the same static WASM assets compiled from `apps/studio-web`. In normal local use, `Numera-Wiz serve` serves the matching assets embedded right inside the binary (`apps/numera-wiz/src/web_assets.rs`) so UI version and backend `registry_fingerprint()` always match.
 
 ## Pairing and authentication
 
@@ -78,7 +78,7 @@ Some desktop chords (`Ctrl+K`, `Ctrl+Shift+M`, `Ctrl+Left/Right`, `Ctrl+Alt+Left
 Modern Chromium-based browsers (Chrome, Edge, Brave), Firefox, and WebKit/Safari builds that support:
 
 - WebAssembly (`wasm-unsafe-eval` under CSP)
-- WebGL (for `egui` / `glow` rendering)
+- Modern Canvas 2D / WebGL support
 - `fetch`, `Blob` URLs, and HTML5 MP4 video playback for source/program monitor segments
 
 ## Related docs

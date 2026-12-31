@@ -2,7 +2,7 @@
 
 The repository root doubles as the Numera Wiz agent plugin. Its shared skill ([skills/numera-wiz/SKILL.md](../../skills/numera-wiz/SKILL.md)) documents direct **`Numera-Wiz-cli`** commands, command discovery, scoped MCP workflows, and verified output retrieval. Install the Numera Wiz binary first ([docs/INSTALL.md](../INSTALL.md)) so your client can launch `Numera-Wiz-cli` (`Numera-Wiz-cli.exe` on Windows).
 
-All four surfaces — Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP — stay permanently at 100% parity through the shared `ACTIVE_COMMANDS` registry ([ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md)). Agents can call `Numera-Wiz-cli` directly in a shell or connect over MCP; both expose every feature available in the desktop and browser editors.
+All four surfaces — Desktop GUI, Web Studio, `Numera-Wiz-cli`, and MCP — stay permanently at 100% parity through the shared `ACTIVE_COMMANDS` registry ([ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md)). Agents can call `Numera-Wiz-cli` directly in a shell or connect over MCP; both expose every feature available in the desktop and browser editors.
 
 ## Checked-in manifests and configs
 

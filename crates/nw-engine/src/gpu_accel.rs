@@ -143,10 +143,10 @@ pub(crate) fn apply_policy_to_report(
 }
 
 pub(crate) fn ui_renderer_label() -> String {
-    if cfg!(target_arch = "wasm32") {
-        "egui Glow (WebGL2 Hardware Preferred)".into()
+    if cfg!(windows) {
+        "Tauri WebView2 + wgpu 31 (DX12 / Vulkan)".into()
     } else {
-        "egui Glow (OpenGL Hardware Preferred)".into()
+        "Tauri WebView + wgpu 31 (Vulkan / GL)".into()
     }
 }
 

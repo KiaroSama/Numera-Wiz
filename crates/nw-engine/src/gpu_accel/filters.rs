@@ -96,6 +96,9 @@ fn lower_op(backend: GpuBackend, available: &[String], op: &GpuFilterOp) -> (boo
                 GpuBackend::Qsv if has_filter(available, "scale_qsv") => {
                     (true, format!("scale_qsv=w={width}:h={height}"))
                 }
+                GpuBackend::D3d11va if has_filter(available, "scale_d3d11") => {
+                    (true, format!("scale_d3d11=width={width}:height={height}"))
+                }
                 _ => (false, format!("scale={width}:{height}{aspect}")),
             }
         }
@@ -337,5 +340,29 @@ mod tests {
         assert_eq!(chain.transfers, 2);
         assert!(chain.filter_expr.contains("hwdownload,format=nv12"));
         assert!(chain.filter_expr.contains("format=nv12,hwupload_cuda"));
+    }
+
+    #[test]
+    fn d3d11_scale_uses_ffmpeg_91_width_height_option_names() {
+        let avail = vec!["scale_d3d11".into(), "hwupload".into()];
+        let chain = compile_gpu_filter_chain(
+            GpuBackend::D3d11va,
+            &avail,
+            &[GpuFilterOp::Scale {
+                width: 1920,
+                height: 1080,
+                keep_aspect: false,
+            }],
+            true,
+            true,
+        );
+        assert_eq!(chain.gpu_ops, 1);
+        assert!(
+            chain
+                .filter_expr
+                .contains("scale_d3d11=width=1920:height=1080"),
+            "unexpected expr: {}",
+            chain.filter_expr
+        );
     }
 }

@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - framer-motion@15.0.4
+  - motion-dom@15.0.4
+  - motion-utils@15.0.4
+  - motion@15.0.4

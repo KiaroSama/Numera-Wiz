@@ -6,13 +6,16 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+
 pub struct Asset {
     pub path: &'static str,
     pub mime: &'static str,
     pub immutable: bool,
     pub bytes: &'static [u8],
 }
+
 include!(concat!(env!("OUT_DIR"), "/embedded_web.rs"));
+
 fn response(path: &str) -> Response {
     match ASSETS.iter().find(|asset| asset.path == path) {
         Some(asset) => (
@@ -37,11 +40,12 @@ fn response(path: &str) -> Response {
             .into_response(),
     }
 }
+
 pub fn router() -> Router {
     Router::new()
         .route("/", get(|| async { response("index.html") }))
         .route(
-            "/assets/{name}",
-            get(|Path(name): Path<String>| async move { response(&format!("assets/{name}")) }),
+            "/{*path}",
+            get(|Path(path): Path<String>| async move { response(&path) }),
         )
 }

@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+:root {
+  --nw-bg: #000000;
+  --nw-panel: #1d1d1d;
+  --nw-header: #141414;
+  --nw-surface: #252527;
+  --nw-border: #303030;
+  --nw-text: #d8d8dc;
+  --nw-text-dim: #8f8f97;
+  --nw-accent: #2f6bdf;
+  --nw-danger: #dc2626;
+  --nw-ok: #22c55e;
+  --nw-warn: #f59e0b;
+  --nw-font-size: 14px;
+  --nw-canvas: var(--nw-bg);
+  --nw-titlebar: var(--nw-header);
+  --nw-surface-1: var(--nw-panel);
+  --nw-surface-2: var(--nw-surface);
+  --nw-muted: var(--nw-text-dim);
+  --nw-hover: rgba(128, 128, 144, 0.16);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--nw-bg);
+  color: var(--nw-text);
+  font-family: "Inter", "Vazirmatn", system-ui, -apple-system, sans-serif;
+  font-size: var(--nw-font-size);
+  line-height: 1.35;
+}
+
+html[data-gpu-surface="active"],
+html[data-gpu-surface="active"] body {
+  background: transparent !important;
+}
+
+/* Zero startup sweep! Transitions fire ONLY when user toggles theme explicitly. */
+html[data-theme-transition="user"] body,
+html[data-theme-transition="user"] .nw-pane,
+html[data-theme-transition="user"] .nw-titlebar {
+  transition:
+    background-color 180ms ease-out,
+    border-color 180ms ease-out,
+    color 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme-transition="user"] body,
+  html[data-theme-transition="user"] .nw-pane,
+  html[data-theme-transition="user"] .nw-titlebar {
+    transition: none;
+  }
+}
+
+button,
+[role="button"],
+[role="menuitem"],
+[role="tab"],
+select,
+input[type="range"],
+input[type="checkbox"] {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+:focus-visible {
+  outline: 2px solid var(--nw-accent);
+  outline-offset: 1px;
+}
+
+.nw-pane {
+  background: var(--nw-panel);
+  border: 1px solid var(--nw-border);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.nw-titlebar {
+  height: 38px;
+  background: var(--nw-header);
+  border-bottom: 1px solid var(--nw-border);
+}
+
+.nw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: var(--nw-surface);
+  color: var(--nw-text);
+  border: 1px solid var(--nw-border);
+  font-size: 12px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.nw-btn:hover:not(:disabled) {
+  border-color: var(--nw-accent);
+}
+
+.nw-btn-primary {
+  background: var(--nw-accent);
+  border-color: var(--nw-accent);
+  color: #ffffff;
+}
+
+.nw-input {
+  background: var(--nw-bg);
+  color: var(--nw-text);
+  border: 1px solid var(--nw-border);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.nw-input:focus {
+  border-color: var(--nw-accent);
+  outline: none;
+}
+
+.nw-scroll {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nw-border) transparent;
+}

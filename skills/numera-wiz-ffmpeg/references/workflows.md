@@ -1,7 +1,7 @@
 # Native Numera Wiz Workflow Mapping
 
 Map common `kajisho5/ffmpeg-skill` tasks to Pure Rust `Numera-Wiz-cli` / MCP
-operations (identical to the Desktop GUI and Web WASM surfaces; see
+operations (identical to the Desktop GUI and Web Studio surfaces; see
 [ADR-0001](../../../docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). **Zero
 Python runtime is used.** Always run `commands.list` and `commands.schema` on
 the active binary/profile first: if a command is absent or returns

@@ -320,9 +320,9 @@ impl shared::Driver for BrowserProjects<'_> {
         true
     }
     fn metadata(&self) -> Value {
-        let wasm:Vec<_>=crate::web_assets::ASSETS.iter().filter(|asset|asset.path.ends_with(".wasm")).map(|asset|json!({"path":asset.path,"bytes":asset.bytes.len(),"sha256":hex::encode(sha2::Sha256::digest(asset.bytes))})).collect();
-        assert_eq!(wasm.len(), 1, "One identified shared WASM application");
-        json!({"source":crate::web_assets::UI_SOURCE,"registry":nw_domain::commands::registry_fingerprint(),"root_id":self.fixture.owner.record.root_id,"profile_id":self.original.id,"principal":self.original.principal,"viewport":[1440,861],"observer_capacity":8,"command_deadline_seconds":10,"webdriver_request_deadline_seconds":60,"wasm":wasm})
+        let entry:Vec<_>=crate::web_assets::ASSETS.iter().filter(|asset|asset.path=="index.html"||asset.path.ends_with(".wasm")).map(|asset|json!({"path":asset.path,"bytes":asset.bytes.len(),"sha256":hex::encode(sha2::Sha256::digest(asset.bytes))})).collect();
+        assert!(!entry.is_empty(), "Embedded web application entry asset");
+        json!({"source":crate::web_assets::UI_SOURCE,"registry":nw_domain::commands::registry_fingerprint(),"root_id":self.fixture.owner.record.root_id,"profile_id":self.original.id,"principal":self.original.principal,"viewport":[1440,861],"observer_capacity":8,"command_deadline_seconds":10,"webdriver_request_deadline_seconds":60,"entry":entry})
     }
     async fn mark(&mut self) {
         let mut observed = self.fixture.observed_reports.lock().await;

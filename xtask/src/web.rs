@@ -1,161 +1,130 @@
-//! Build the shared WASM client and a hash-addressed, offline executable asset namespace.
+//! Package the Next.js static export (`apps/studio-web/out`) into `target/web-ui` with a SHA-256 manifest.
+
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
 fn run(command: &mut Command) -> Result<()> {
-    tracing::info!(argv=?command,"web.build.prepared");
-    if !command.status()?.success() {
-        bail!("Web build tool failed");
+    let status = command.status().context("run command")?;
+    if !status.success() {
+        bail!("Command failed with exit status {status}: {command:?}");
     }
     Ok(())
 }
-fn asset(root: &Path, bytes: &[u8], extension: &str, mime: &str) -> Result<serde_json::Value> {
-    let digest = hex::encode(Sha256::digest(bytes));
-    let path = format!("assets/{digest}.{extension}");
-    fs::write(root.join(&path), bytes)?;
-    Ok(
-        serde_json::json!({"path":path,"sha256":digest,"bytes":bytes.len(),"mime":mime,"immutable":true}),
-    )
-}
-pub fn build(root: &Path) -> Result<()> {
-    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
-        bail!("Web compilation belongs in GitHub CI");
+
+fn mime_for(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") => Some("text/html; charset=utf-8"),
+        Some("js" | "mjs") => Some("application/javascript"),
+        Some("css") => Some("text/css"),
+        Some("json") => Some("application/json"),
+        Some("txt") => Some("text/plain; charset=utf-8"),
+        Some("png") => Some("image/png"),
+        Some("svg") => Some("image/svg+xml"),
+        Some("ico") => Some("image/x-icon"),
+        Some("woff2") => Some("font/woff2"),
+        Some("wasm") => Some("application/wasm"),
+        _ => None,
     }
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, out)?;
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn build(root: &Path) -> Result<()> {
     let source = std::env::var("NW_SOURCE_SHA")
         .or_else(|_| std::env::var("GITHUB_SHA"))
-        .context("CI source identity")?;
-    let tools: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("components/build-tools.json"))?)?;
-    let tool = &tools["wasm_bindgen"];
-    let version = tool["version"].as_str().context("wasm-bindgen version")?;
-    let lock = fs::read_to_string(root.join("Cargo.lock"))?;
-    if !lock.contains(&format!("name = \"wasm-bindgen\"\nversion = \"{version}\"")) {
-        bail!("Locked wasm-bindgen and the selected CLI disagree");
+        .context("Set NW_SOURCE_SHA or GITHUB_SHA to the exact source commit")?;
+    let studio_dir = root.join("apps/studio-web");
+    let out_dir = studio_dir.join("out");
+    let skip_pnpm = std::env::var_os("NW_SKIP_PNPM_BUILD")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if !(skip_pnpm && out_dir.join("index.html").is_file()) {
+        let pnpm_bin = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
+        run(Command::new(pnpm_bin)
+            .arg("--dir")
+            .arg(&studio_dir)
+            .arg("build"))?;
     }
-    let directory = root.join("target/tools/wasm-bindgen");
-    fs::create_dir_all(&directory)?;
-    let archive = directory.join("tool.tar.gz");
-    run(Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "--max-time",
-            "120",
-            "--max-filesize",
-            "33554432",
-            "--output",
-        ])
-        .arg(&archive)
-        .arg(tool["url"].as_str().context("tool URL")?))?;
-    let bytes = fs::read(&archive)?;
-    if bytes.len() > 32 * 1024 * 1024
-        || tool["sha256"].as_str() != Some(hex::encode(Sha256::digest(&bytes)).as_str())
-    {
-        bail!("Official wasm-bindgen tool digest mismatch");
+    if !out_dir.join("index.html").is_file() {
+        bail!("Missing Next.js static export at {}", out_dir.display());
     }
-    run(Command::new("tar")
-        .arg("-xzf")
-        .arg(&archive)
-        .args([
-            "--strip-components=1",
-            "--no-same-owner",
-            "--no-same-permissions",
-            "-C",
-        ])
-        .arg(&directory))?;
-    run(Command::new("cargo")
-        .current_dir(root)
-        .args([
-            "build",
-            "--locked",
-            "-p",
-            "nw-ui",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--release",
-        ])
-        .env("NW_UI_BUILD_SHA", &source))?;
-    let output = root.join("target/web-ui");
-    let generated = root.join("target/web-generated");
-    fs::create_dir_all(output.join("assets"))?;
-    fs::create_dir_all(&generated)?;
-    run(Command::new(directory.join("wasm-bindgen"))
-        .args([
-            "--target",
-            "web",
-            "--no-typescript",
-            "--out-name",
-            "nw_ui",
-            "--out-dir",
-        ])
-        .arg(&generated)
-        .arg(root.join("target/wasm32-unknown-unknown/release/nw_ui.wasm")))?;
-    let wasm = asset(
-        &output,
-        &fs::read(generated.join("nw_ui_bg.wasm"))?,
-        "wasm",
-        "application/wasm",
-    )?;
-    let wasm_name = wasm["path"]
-        .as_str()
-        .context("wasm asset")?
-        .strip_prefix("assets/")
-        .context("asset namespace")?;
-    let glue = fs::read_to_string(generated.join("nw_ui.js"))?.replace("nw_ui_bg.wasm", wasm_name);
-    let js = asset(&output, glue.as_bytes(), "js", "application/javascript")?;
-    let js_name = js["path"]
-        .as_str()
-        .context("glue asset")?
-        .strip_prefix("assets/")
-        .context("asset namespace")?;
-    let bootstrap = format!(
-        r#"import init, {{ WebHandle }} from './{js_name}';
-const status = document.getElementById('boot-status');
-let app;
-const proof = location.hash;
-if (proof.startsWith('#pair=')) history.replaceState(null, '', location.pathname + location.search);
-try {{
-  await init();
-  app = new WebHandle();
-  await app.start(document.getElementById('canvas'), location.origin, proof);
-  status.hidden = true;
-  window.addEventListener('pagehide', () => app.destroy());
-}} catch (_) {{
-  status.textContent = 'NW_BOOT_FAILED: The workspace could not start. Open it again from the local application or reload.';
-}}
-"#
-    );
-    let mut boot = asset(
-        &output,
-        bootstrap.as_bytes(),
-        "js",
-        "application/javascript",
-    )?;
-    boot["immutable"] = serde_json::json!(false);
-    let css=asset(&output,b"html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111;color:#ddd;font:15px system-ui}canvas{display:block;width:100%;height:100%}#boot-status{position:fixed;inset:40% 12%;text-align:center;pointer-events:none}","css","text/css")?;
-    let logo = asset(
-        &output,
-        &fs::read(root.join("assets/branding/numera-wiz.png"))?,
-        "png",
-        "image/png",
-    )?;
-    let index = format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Numera Wiz</title><link rel="icon" type="image/png" href="/{}"><link rel="stylesheet" href="/{}"></head><body><canvas id="canvas"></canvas><div id="boot-status">Connecting to the local workspace…</div><script type="module" src="/{}"></script></body></html>"#,
-        logo["path"].as_str().context("logo path")?,
-        css["path"].as_str().context("css path")?,
-        boot["path"].as_str().context("bootstrap path")?
-    );
-    fs::write(output.join("index.html"), index.as_bytes())?;
-    let index_entry = serde_json::json!({"path":"index.html","sha256":hex::encode(Sha256::digest(index.as_bytes())),"bytes":index.len(),"mime":"text/html; charset=utf-8","immutable":false});
+
+    let target_dir = root.join("target/web-ui");
+    if target_dir.exists() {
+        fs::remove_dir_all(&target_dir)?;
+    }
+    fs::create_dir_all(&target_dir)?;
+
+    let mut files = Vec::new();
+    collect_files(&out_dir, &mut files)?;
+    files.sort();
+
+    let mut assets = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&out_dir)
+            .context("relative asset path")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Some(mime) = mime_for(&file) else {
+            continue;
+        };
+        let bytes = fs::read(&file)?;
+        let dest = target_dir.join(&rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, &bytes)?;
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        assets.push(serde_json::json!({
+            "path": rel,
+            "sha256": sha256,
+            "bytes": bytes.len(),
+            "mime": mime,
+            "immutable": rel.starts_with("_next/static/"),
+        }));
+    }
+
+    if assets.len() > 512 {
+        bail!(
+            "Next.js static export has {} files (limit 512)",
+            assets.len()
+        );
+    }
+
     fs::write(
-        output.join("manifest.json"),
-        serde_json::to_vec_pretty(
-            &serde_json::json!({"schema_version":1,"source":source,"registry":nw_domain::commands::registry_fingerprint(),"tool":tool,"assets":[index_entry,wasm,js,boot,css,logo]}),
-        )?,
+        target_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "source": source,
+            "registry": nw_domain::commands::registry_fingerprint(),
+            "assets": assets,
+        }))?,
     )?;
-    tracing::info!(output=%output.display(),"Built same-source WASM assets and executable namespace manifest");
+    tracing::info!(
+        output = %target_dir.display(),
+        count = assets.len(),
+        "Packaged Next.js static export into target/web-ui"
+    );
     Ok(())
 }

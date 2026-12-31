@@ -15,14 +15,14 @@ use nw_platform::download::ProgramPreviewCopy;
 use reqwest::{StatusCode, header};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-#[cfg(feature = "desktop")]
+#[cfg(all(test, feature = "desktop"))]
 pub(in crate::client) struct ProgramMonitorConnection {
     http: reqwest::Client,
     url: String,
     bearer: String,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(test, feature = "desktop"))]
 impl ProgramMonitorConnection {
     pub(in crate::client) async fn refresh(&self) -> Result<std::time::Instant> {
         use nw_domain::preview::program_delivery::PROGRAM_MONITOR_LEASE_SECONDS;
@@ -118,7 +118,7 @@ impl NativeClient {
         Ok(body)
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(all(test, feature = "desktop"))]
     pub(in crate::client) async fn stage_monitor_program(
         &self,
         capture: &nw_domain::commands::Request,

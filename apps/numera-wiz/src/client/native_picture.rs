@@ -14,7 +14,7 @@ use nw_domain::{
     },
     time::Rational,
 };
-use nw_ui::{NativePictureFrame, NativePictureMailbox};
+use nw_gpu::{NativePictureFrame, NativePictureMailbox, RepaintContext};
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -86,7 +86,7 @@ impl NativeClient {
         &self,
         input: OpenRequest,
         mailbox: &NativePictureMailbox,
-        ctx: &eframe::egui::Context,
+        ctx: &RepaintContext,
     ) -> Result<()> {
         ensure!(
             self.profile.is_none(),
@@ -200,7 +200,7 @@ impl NativeClient {
         input: &OpenRequest,
         opened: Opened,
         mailbox: &NativePictureMailbox,
-        ctx: &eframe::egui::Context,
+        ctx: &RepaintContext,
     ) -> Result<()> {
         let expected = opened.picture;
         let (width, height) = (input.width, input.height);

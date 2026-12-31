@@ -2,6 +2,21 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [2.0.0] - 2026-12-31
+
+Migrates the desktop and browser Studio frontend from `egui/eframe/WASM` to **Tauri v2 + Next.js 16 (static export) + strict TypeScript + Tailwind CSS v4 + `wgpu 31` (`DX12` / `Vulkan`)** while keeping 100% of the Rust core, `Numera-Wiz-cli`, and MCP (`stdio` + loopback HTTP `1578`).
+
+### Added
+- **Tauri v2 + Next.js 16 Studio (`apps/studio-web`, `apps/numera-wiz/src/desktop_tauri/`):** frameless 38 px custom title bar, 4-quadrant docked workspace with independent vertical and horizontal resizable splitters, 14 palettes + custom hex + brightness offset + `14 px` default font, 15-tool vertical rail with `Alt` zoom indicator, EN+FA physical-key shortcuts (`event.code`), real Donate modal with copyable wallet addresses, and unsaved-exit guard.
+- **Native `wgpu 31` `DX12` / `Vulkan` child surface (`crates/nw-gpu`, `crates/nw-platform/src/windows_gpu_child.rs`):** defaults strictly to `DirectX 12` (`CreateSwapChainForHwnd`) on Windows beneath WebView2's transparent Program Monitor cutout with VSync presentation and runtime `DX12 <-> Vulkan` switching, fixing NVIDIA Overlay (`Alt+Z`) detection.
+- **Strict frontend toolchain (`Oxlint` + `@cloudflare/oxlint-config` + `Oxfmt`):** zero ESLint/Prettier; 231 lint rules, `tsc --noEmit`, and Vitest unit/accessibility tests enforced locally and in Cloud CI.
+
+### Fixed
+- **FFmpeg 9.1 live detection & flags:** flipped `allow_system` to `true` in `apps/numera-wiz/src/lib.rs`, fixed `scale_d3d11` option names to `width`/`height`, and updated `av1_nvenc` `-cq` max (`63`) and `-tune uhq`.
+- **Zero startup theme sweep:** initial palette hydrates with `data-theme-transition="none"`, firing transitions only on explicit user toggles.
+- **Closed all 7 `v1.7.1` defects:** `V170-A11Y-MENU-001`, `V170-A11Y-SWITCH-001`, `V170-UI-AUD-HEADER-001`, `V170-UI-MIXER-001`, `V170-UI-LAYER-ID-001`, `V170-UI-CAP-WIDTH-001`, and `V170-UI-EXPORT-001`.
+- **Static bundle footprint:** Next.js static export compiles down to **754 KB** across 13 files under `_next/static/`.
+
 ## [1.7.0] - 2026-12-29
 
 ### Added

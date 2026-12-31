@@ -6,16 +6,16 @@ This guide walks from installation through timeline editing, Quick Tools, stream
 
 Choose the package for your platform from [GitHub Releases](https://github.com/KiaroSama/Numera-Wiz/releases):
 
-- **Windows Installer (`.msi`):** `Numera-Wiz-v1.7.0-windows-x64.msi` or `Numera-Wiz-v1.7.0-windows-arm64.msi`. Run it to pick any custom folder (even on `D:` or `G:`). It registers in Control Panel under **Programs and Features** and places `Uninstall.exe` inside your chosen install folder.
+- **Windows Installer (`.msi`):** `Numera-Wiz-v2.0.0-windows-x64.msi` or `Numera-Wiz-v2.0.0-windows-arm64.msi`. Run it to pick any custom folder (even on `D:` or `G:`). It registers in Control Panel under **Programs and Features** and places `Uninstall.exe` inside your chosen install folder.
   - Silent custom-directory install:
     ```powershell
-    msiexec /i Numera-Wiz-v1.7.0-windows-x64.msi INSTALLFOLDER="D:\Apps\Numera Wiz" /qn
+    msiexec /i Numera-Wiz-v2.0.0-windows-x64.msi INSTALLFOLDER="D:\Apps\Numera Wiz" /qn
     ```
   - Uninstall from Control Panel, Start Menu, or run `Uninstall.exe` inside the install folder.
-- **Portable Desktop + CLI:** extract `Numera-Wiz-v1.7.0-{windows-x64,windows-arm64}.zip` or `linux-{x64,arm64}.tar.gz`. Inside `bin/`:
+- **Portable Desktop + CLI:** extract `Numera-Wiz-v2.0.0-{windows-x64,windows-arm64}.zip` or `linux-{x64,arm64}.tar.gz`. Inside `bin/`:
   - Desktop Studio GUI: `Numera Wiz.exe` (Windows) or `Numera Wiz` (Linux)
   - Headless CLI & MCP bridge: `Numera-Wiz-cli.exe` (Windows) or `Numera-Wiz-cli` (Linux)
-- **Standalone Web WASM:** `Numera-Wiz-v1.7.0-web.zip` runs in any modern browser.
+- **Standalone Web UI:** `Numera-Wiz-v2.0.0-web.zip` runs in any modern browser.
 
 ## 2. Configure FFmpeg (No Forced Bundle)
 
@@ -123,7 +123,7 @@ Single-key shortcuts match physical keys and work identically when your OS keybo
 
 ## 8. Quick Tools & Interactive CLI Wizards
 
-All pure-Rust workflows run identically across GUI (**Import & Tools -> Quick Tools**), Web WASM, CLI, and MCP:
+All pure-Rust workflows run identically across GUI (**Import & Tools -> Quick Tools**), Web UI, CLI, and MCP:
 
 - **Quick Outputs (`quick.output.plan`):** GIF (`gif=12:640`), Boomerang (`boomerang,loop=1`), Loops, and Thumbnails (`thumb=3.5`).
 - **Multi-Input Compositing (`composite.plan`):** `pip`, `overlay`, `hstack`, `vstack`, and `xstack` (2×2 grid) with audio mix option.

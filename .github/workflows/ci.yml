@@ -51,8 +51,20 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+            libasound2-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
+        with:
+          version: 12.31.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: apps/studio-web/pnpm-lock.yaml
 
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
@@ -84,15 +96,22 @@ jobs:
         shell: bash
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Check browser WASM UI crate
-        shell: bash
-        run: cargo check --locked --target wasm32-unknown-unknown -p nw-ui
-
-      - name: Build standalone WASM Web UI bundle
+      - name: Verify Next.js studio-web (oxfmt, oxlint, tsc, vitest, static export)
         shell: bash
         run: |
           set -euo pipefail
-          cargo run --locked -p xtask -- build-web
+          pnpm --dir apps/studio-web install --frozen-lockfile
+          pnpm --dir apps/studio-web format:check
+          pnpm --dir apps/studio-web lint
+          pnpm --dir apps/studio-web typecheck
+          pnpm --dir apps/studio-web test
+          pnpm --dir apps/studio-web build
+
+      - name: Package Next.js static export into target/web-ui
+        shell: bash
+        run: |
+          set -euo pipefail
+          NW_SKIP_PNPM_BUILD=1 cargo run --locked -p xtask -- build-web
           test -f target/web-ui/index.html
           test -f target/web-ui/manifest.json
           jq -e --arg sha "$NW_SOURCE_SHA" '.source == $sha' target/web-ui/manifest.json >/dev/null
@@ -113,18 +132,18 @@ jobs:
 
           errors = []
 
-          # 1. 800-line hard ceiling for tracked .rs and .github/workflows/*.yml
+          # 1. 800-line hard ceiling for tracked code and workflow files
           for p in paths:
-              is_rs = p.suffix == ".rs"
+              is_code = p.suffix in {".rs", ".ts", ".tsx", ".css", ".wgsl"}
               is_wf = p.parts[:2] == (".github", "workflows") and p.suffix in {".yml", ".yaml"}
-              if (is_rs or is_wf) and p.is_file():
+              if (is_code or is_wf) and p.is_file():
                   text = p.read_bytes()
                   lines = text.splitlines()
                   if len(lines) > 800:
                       errors.append(f"line ceiling (>800): {p} has {len(lines)} lines")
 
           # 2. UTF-8 check for tracked text files
-          text_suffixes = {".rs", ".toml", ".md", ".json", ".yml", ".yaml"}
+          text_suffixes = {".rs", ".ts", ".tsx", ".css", ".wgsl", ".toml", ".md", ".json", ".yml", ".yaml"}
           for p in paths:
               if p.suffix in text_suffixes and p.is_file():
                   try:
@@ -299,7 +318,8 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            curl xz-utils libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            curl xz-utils libasound2-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libxcb-render0-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
           if [ "$TARGET_TRIPLE" = "aarch64-unknown-linux-gnu" ]; then
             url="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-linuxarm64-gpl-9.1.tar.xz"
@@ -435,7 +455,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends curl xz-utils libasound2-dev pkg-config
+          sudo apt-get install -y --no-install-recommends curl xz-utils libasound2-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
           url="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-linux64-gpl-9.1.tar.xz"
           sha="808e45cac2689b10ae7191263da9030b6b35d5e46c7551e4fa0b8d69dad7e6c3"
           components_dir="$RUNNER_TEMP/ffmpeg-9.1"
@@ -451,13 +471,25 @@ jobs:
           rm -rf "$archive" "$extract_dir"
           echo "NW_COMPONENTS_DIR=$components_dir" >> "$GITHUB_ENV"
 
-      - name: Build embedded WASM Web UI and Numera-Wiz binary
+      - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
+        with:
+          version: 12.31.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: apps/studio-web/pnpm-lock.yaml
+
+      - name: Build embedded Next.js Web UI and Numera-Wiz binary
         shell: bash
         env:
           NW_SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          cargo run --locked -p xtask -- build-web
+          pnpm --dir apps/studio-web install --frozen-lockfile
+          pnpm --dir apps/studio-web build
+          NW_SKIP_PNPM_BUILD=1 cargo run --locked -p xtask -- build-web
           NW_EMBED_WEB_DIR="$GITHUB_WORKSPACE/target/web-ui" \
             cargo build --locked -p numera-wiz --bin Numera-Wiz --features embedded-web
 
@@ -508,7 +540,8 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            curl xz-utils fonts-dejavu-core libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            curl xz-utils fonts-dejavu-core libasound2-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libxcb-render0-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
           components_dir="$RUNNER_TEMP/ffmpeg-components"
           fonts_dir="$RUNNER_TEMP/fonts"
@@ -575,7 +608,7 @@ jobs:
           {
             printf '### Rust line coverage\n\nOwned first-party lines: **%s/%s (%s%%)** (required: >85%%).\n\n' "$covered" "$count" "$pct"
             printf '#### Per-crate breakdown\n\n| Crate | Covered | Total | Coverage |\n|---|---:|---:|---:|\n'
-            for crate in crates/nw-domain crates/nw-engine crates/nw-platform crates/nw-store crates/nw-service crates/nw-ui apps/numera-wiz; do
+            for crate in crates/nw-domain crates/nw-engine crates/nw-platform crates/nw-store crates/nw-service crates/nw-gpu apps/numera-wiz; do
               row="$(jq -r --arg p "$crate/" '
                 [.data[0].files[] | select(.filename | contains($p)) | .summary.lines] as $l
                 | ($l | map(.covered) | add // 0) as $cov
@@ -588,7 +621,7 @@ jobs:
             printf '\n#### Top 20 files by uncovered lines\n\n'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "=== Per-crate breakdown ==="
-          for crate in crates/nw-domain crates/nw-engine crates/nw-platform crates/nw-store crates/nw-service crates/nw-ui apps/numera-wiz; do
+          for crate in crates/nw-domain crates/nw-engine crates/nw-platform crates/nw-store crates/nw-service crates/nw-gpu apps/numera-wiz; do
             jq -r --arg p "$crate/" '
               [.data[0].files[] | select(.filename | contains($p)) | .summary.lines] as $l
               | ($l | map(.covered) | add // 0) as $cov

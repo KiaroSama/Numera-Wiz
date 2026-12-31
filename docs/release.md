@@ -15,23 +15,23 @@ Release archives do **not** bundle duplicate FFmpeg binaries. Users bring their 
 
 Any hash mismatch aborts the CI job.
 
-## 11-deliverable release matrix (v1.7.0)
+## 11-deliverable release matrix (v2.0.0)
 
-Version `1.7.0` targets **64-bit Windows and Linux only** plus the standalone browser edition. macOS binaries are **not** built or shipped in `v1.7.0`.
+Version `2.0.0` targets **64-bit Windows and Linux only** plus the standalone browser edition. macOS binaries are **not** built or shipped in `v2.0.0`.
 
 | # | Deliverable filename | Contents |
 | --- | --- | --- |
-| 1 | `Numera-Wiz-v1.7.0-windows-x64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded WASM UI, logo, docs, skills (no bundled FFmpeg) |
-| 2 | `Numera-Wiz-v1.7.0-windows-arm64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded WASM UI, logo, docs, skills (no bundled FFmpeg) |
-| 3 | `Numera-Wiz-v1.7.0-windows-x64.msi` | Signed WiX v5 `.msi` installer (`WixUI_InstallDir`, custom folder, signed `Uninstall.exe`, Control Panel entry, no bundled FFmpeg) |
-| 4 | `Numera-Wiz-v1.7.0-windows-arm64.msi` | Signed WiX v5 `.msi` installer (`WixUI_InstallDir`, custom folder, signed `Uninstall.exe`, Control Panel entry, no bundled FFmpeg) |
-| 5 | `Numera-Wiz-v1.7.0-linux-x64.tar.gz` | `bin/Numera Wiz`, `bin/Numera-Wiz-cli`, embedded WASM UI, logo, desktop assets, docs, skills (no bundled FFmpeg) |
-| 6 | `Numera-Wiz-v1.7.0-linux-arm64.tar.gz` | `bin/Numera Wiz`, `bin/Numera-Wiz-cli`, embedded WASM UI, logo, desktop assets, docs, skills (no bundled FFmpeg) |
-| 7 | `Numera-Wiz-cli-v1.7.0-windows-x64.zip` | `Numera-Wiz-cli.exe` only |
-| 8 | `Numera-Wiz-cli-v1.7.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only |
-| 9 | `Numera-Wiz-cli-v1.7.0-linux-x64.tar.gz` | `Numera-Wiz-cli` only |
-| 10 | `Numera-Wiz-cli-v1.7.0-linux-arm64.tar.gz` | `Numera-Wiz-cli` only |
-| 11 | `Numera-Wiz-v1.7.0-web.zip` | Standalone `wasm32-unknown-unknown` UI bundle built from `nw-ui` |
+| 1 | `Numera-Wiz-v2.0.0-windows-x64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded Next.js UI, logo, docs, skills (no bundled FFmpeg) |
+| 2 | `Numera-Wiz-v2.0.0-windows-arm64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded Next.js UI, logo, docs, skills (no bundled FFmpeg) |
+| 3 | `Numera-Wiz-v2.0.0-windows-x64.msi` | Signed WiX v5 `.msi` installer (`WixUI_InstallDir`, custom folder, signed `Uninstall.exe`, Control Panel entry, no bundled FFmpeg) |
+| 4 | `Numera-Wiz-v2.0.0-windows-arm64.msi` | Signed WiX v5 `.msi` installer (`WixUI_InstallDir`, custom folder, signed `Uninstall.exe`, Control Panel entry, no bundled FFmpeg) |
+| 5 | `Numera-Wiz-v2.0.0-linux-x64.tar.gz` | `bin/Numera Wiz`, `bin/Numera-Wiz-cli`, embedded Next.js UI, logo, desktop assets, docs, skills (no bundled FFmpeg) |
+| 6 | `Numera-Wiz-v2.0.0-linux-arm64.tar.gz` | `bin/Numera Wiz`, `bin/Numera-Wiz-cli`, embedded Next.js UI, logo, desktop assets, docs, skills (no bundled FFmpeg) |
+| 7 | `Numera-Wiz-cli-v2.0.0-windows-x64.zip` | `Numera-Wiz-cli.exe` only |
+| 8 | `Numera-Wiz-cli-v2.0.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only |
+| 9 | `Numera-Wiz-cli-v2.0.0-linux-x64.tar.gz` | `Numera-Wiz-cli` only |
+| 10 | `Numera-Wiz-cli-v2.0.0-linux-arm64.tar.gz` | `Numera-Wiz-cli` only |
+| 11 | `Numera-Wiz-v2.0.0-web.zip` | Standalone Next.js static export (`out/`) UI bundle built from `apps/studio-web` |
 
 Each deliverable is accompanied by `<file>.sha256` and `<file>.sig`.
 
@@ -49,7 +49,7 @@ CI publishes exact measured coverage (enforcing `>85%`) as a Shields.io endpoint
 
 ## Release checklist
 
-1. Confirm `Cargo.toml` version matches the release tag (`v1.7.0`) and `CHANGELOG.md` is current.
+1. Confirm `Cargo.toml` version matches the release tag (`v2.0.0`) and `CHANGELOG.md` is current.
 2. Confirm exact-SHA CI is green (`>85%` coverage, `Gitleaks` executed and passing, `CodeQL` green).
 3. Confirm `Semgrep` and `Snyk` scans report zero unfixed valid findings.
 4. Run `.github/workflows/release.yml` and confirm all 11 deliverables, `.sha256`, `.sig`, `SHA256SUMS`, `SHA256SUMS.sig`, `publisher-cert.pem`, and `publisher-key.pem` uploaded cleanly.

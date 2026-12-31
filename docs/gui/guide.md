@@ -1,6 +1,6 @@
 # Desktop Studio GUI guide
 
-`Numera Wiz` (`Numera Wiz.exe` on Windows) launches the native Studio desktop window built with `eframe`/`egui` (`0.38.1`) and OpenGL (`glow`). The browser edition renders the exact same `nw-ui` crate over loopback HTTP.
+`Numera Wiz` (`Numera Wiz.exe` on Windows) launches the native Studio desktop window built with `Tauri v2 + Next.js 16 + `wgpu 31` and OpenGL (`glow`). The browser edition renders the exact same `apps/studio-web` crate over loopback HTTP.
 
 ```powershell
 & 'C:\Apps\Numera-Wiz\bin\Numera Wiz.exe' --data-dir 'C:\Media\NumeraData'
@@ -8,7 +8,7 @@
 
 ## Visual system and typography
 
-Inspired by studio and compositor editing layouts, the Studio shell (`crates/nw-ui/src/theme.rs`) ships three selectable themes from the top-right theme selector:
+Inspired by studio and compositor editing layouts, the Studio shell (`apps/studio-web/src/theme.rs`) ships three selectable themes from the top-right theme selector:
 
 - **Dark** (default): deep slate canvas (`#0B0E14`), panel `#141922`, card `#19202C`.
 - **Medium**: neutral studio gray canvas (`#1C2026`), panel `#272C35`, card `#2E3440`.
@@ -36,7 +36,7 @@ The header bar provides single-click switching across every workspace:
 
 ## Media Tools rail
 
-Seven tabs organize single-file and batch media work (`crates/nw-ui/src/studio_shell.rs`):
+Seven tabs organize single-file and batch media work (`apps/studio-web/src/studio_shell.rs`):
 
 | Tab | Summary |
 | --- | --- |
@@ -61,7 +61,7 @@ Inside **Engine & Import** (or by clicking the header GPU pill):
 
 ## Quick Studio Tools and Full 481 Effect Catalog
 
-Click **Effects Catalog** in the top header to switch between two sections (`crates/nw-ui/src/effects_panel.rs`):
+Click **Effects Catalog** in the top header to switch between two sections (`apps/studio-web/src/effects_panel.rs`):
 
 1. **Quick Studio Tools**: curated high-frequency FFmpeg workflows and delivery presets (encoding, cleanup, normalization, subtitles, retiming).
 2. **Full Catalog (481)**: paginated browser (`25` items per page) backed by `nw_domain::effect_catalog` covering `74` native, `348` composed, `28` component, `11` application, `20` documented unsupported, and `234` GPU-capable entries.

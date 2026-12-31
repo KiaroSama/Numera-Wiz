@@ -4,7 +4,7 @@
 
 # Numera Wiz
 
-**Pure Rust and FFmpeg media editor and utility suite for desktop, browser, CLI, and MCP.**
+**Rust and FFmpeg video editor and media suite powered by Tauri v2, Next.js, TypeScript, and `wgpu 31` (`DX12` / `Vulkan`).**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://kiarosama.github.io/Numera-Wiz/coverage-badge.json&style=flat-square)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
@@ -17,7 +17,7 @@
 [![Signing: Authenticode and RSA-3072](https://img.shields.io/badge/signing-Authenticode%20%7C%20RSA--3072-475569?style=flat-square)](docs/INSTALL.md#verify-a-release)
 [![Tutorial: 0 to 100 guide](https://img.shields.io/badge/tutorial-0%20to%20100%20guide-0284c7?style=flat-square)](docs/TUTORIAL.md)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Wiz?style=flat-square&color=ca8a04&label=size)](https://github.com/KiaroSama/Numera-Wiz)
-[![UI: egui and WASM](https://img.shields.io/badge/UI-egui%20%7C%20WASM-0d9488?style=flat-square)](docs/DESIGN.md)
+[![UI: Tauri v2 and Next.js](https://img.shields.io/badge/UI-Tauri%20v2%20%7C%20Next.js-0d9488?style=flat-square)](docs/DESIGN.md)
 [![Media engine: FFmpeg 9.1](https://img.shields.io/badge/media-FFmpeg%209.1-15803d?style=flat-square)](#requirements)
 [![MCP: stdio and HTTP port 1578](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%201578-7c3aed?style=flat-square)](docs/agents/README.md)
 [![Agent plugins: 14 harnesses](https://img.shields.io/badge/plugins-14%20harnesses-c2410c?style=flat-square)](docs/agents/README.md)
@@ -25,7 +25,7 @@
 
 </div>
 
-Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg jobs from two synchronized local Rust binaries: **`Numera Wiz`** (`Numera Wiz.exe` on Windows) for the Desktop GUI, embedded offline Web WASM UI, CLI, and MCP, and **`Numera-Wiz-cli`** (`Numera-Wiz-cli.exe` on Windows) as the dedicated headless CLI and MCP bridge. Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP (`stdio` and loopback HTTP on port `1578`) stay at 100% parity through one shared command registry ([ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). No Python, Node.js, or PowerShell runtime is needed to run the app.
+Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg jobs from two synchronized local binaries: **`Numera Wiz`** (`Numera Wiz.exe` on Windows) for the Tauri v2 + Next.js Desktop Studio, embedded offline Web UI, CLI, and MCP, and **`Numera-Wiz-cli`** (`Numera-Wiz-cli.exe` on Windows) as the dedicated headless CLI and MCP bridge. Desktop Studio, embedded Web UI, `Numera-Wiz-cli`, and MCP (`stdio` and loopback HTTP on port `1578`) stay at 100% parity through one shared Rust command registry ([ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). No Python, Node.js, or PowerShell runtime is needed to run the app.
 
 Read the complete step-by-step guide in [docs/TUTORIAL.md](docs/TUTORIAL.md).
 
@@ -52,7 +52,7 @@ GPU encoding routes (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `vulkan`, `amf`, `
 
 ## Studio workspaces
 
-Launch `Numera Wiz` (`Numera Wiz.exe` on Windows) to open the desktop app with its unified 36 px custom title bar, native DirectX 12/Vulkan GPU renderer (`wgpu` on Windows, `Glow` on Linux/Web), and built-in **Demo Project** (`Ocean_Sunset.mp4`, `Aurora_Timelapse.mp4`, `City_Night_Drive.mp4`, `Desert_Dunes.mp4`, `Misty_Forest.mp4`, `Neon_Loop.mov`, `Ambient_Score.wav`). Run `Numera-Wiz-cli serve --open-browser` for the same interface in a browser. Open **Preferences** (`Ctrl+,`) to choose from 14 studio palettes, brightness shift, 11 accent swatches + custom `#RRGGBB` hex colors, font size, storage paths, guides/snapping, and FFmpeg paths. Single-key shortcuts work identically on English and Persian (`FA`) keyboards.
+Launch `Numera Wiz` (`Numera Wiz.exe` on Windows) to open the desktop app with its unified 38 px custom title bar, native `wgpu 31` surface (`DirectX 12` default on Windows for hardware swapchain output and NVIDIA Overlay support, runtime-switchable to `Vulkan`), and built-in **Demo Project** (`Ocean_Sunset.mp4`, `Aurora_Timelapse.mp4`, `City_Night_Drive.mp4`, `Desert_Dunes.mp4`, `Misty_Forest.mp4`, `Neon_Loop.mov`, `Ambient_Score.wav`). Run `Numera-Wiz-cli serve --open-browser` for the same interface in a browser. Open **Preferences** (`Ctrl+,`) to choose from 14 studio palettes, brightness offset, accent swatches and custom `#RRGGBB` hex colors, `14 px` default font size, storage paths, guides/snapping, GPU backend, and custom FFmpeg paths. Single-key shortcuts work identically on English and Persian (`FA`) keyboards via physical key codes.
 
 | Workspace | What you do there |
 | --- | --- |
@@ -68,10 +68,10 @@ Download the edition and archive for your platform from [GitHub Releases](https:
 
 | Release edition | Archive names | Contents |
 | --- | --- | --- |
-| Windows MSI Installer | `Numera-Wiz-v1.7.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI supporting custom install directory, Control Panel entry, and signed in-folder `Uninstall.exe` (no bundled FFmpeg) |
-| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.7.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]`, `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, logo, docs, and skills (no bundled FFmpeg) |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.7.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only |
-| Standalone Web WASM | `Numera-Wiz-v1.7.0-web.zip` | Static browser edition compiled from `nw-ui` |
+| Windows MSI Installer | `Numera-Wiz-v2.0.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI supporting custom install directory, Control Panel entry, and signed in-folder `Uninstall.exe` (no bundled FFmpeg) |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v2.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]`, `bin/Numera-Wiz-cli[.exe]`, embedded Next.js static UI, logo, docs, and skills (no bundled FFmpeg) |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v2.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only |
+| Standalone Web UI | `Numera-Wiz-v2.0.0-web.zip` | Static Next.js browser edition built from `apps/studio-web` |
 
 Detailed setup, checksum checks, RSA-3072 `.sig` verification, Authenticode checks, and provenance live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
 

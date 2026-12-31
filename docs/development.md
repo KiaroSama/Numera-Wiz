@@ -20,7 +20,7 @@ Non-trivial changes follow the repository's Spec Kit chain before editing code:
 | `crates/nw-engine` | FFmpeg/ffprobe 9.1 probing, plan hashing, `effect_lowering`, `gpu_accel`, `streamhash`, `mandate_media`, execution |
 | `crates/nw-store` | `redb 5.0.1` durable storage, transactions, replay/idempotency records, generations, migrations |
 | `crates/nw-service` | Local owner service, authorization, atomic mandate JSON state, project revisions, jobs, batches |
-| `crates/nw-ui` | Shared `eframe`/`egui` (`0.38.1`) Studio GUI compiled for both native desktop and `wasm32-unknown-unknown` |
+| `apps/studio-web` | Shared `Tauri v2 + Next.js 16 + `wgpu 31` Studio GUI compiled for both native desktop and `static export (`out/`)` |
 | `apps/numera-wiz` | Composition root building `Numera-Wiz` (GUI + Web + CLI + MCP) and `Numera-Wiz-cli` (headless CLI + MCP) |
 | `xtask` | Build automation: `build-web`, packaging, hygiene checks, release evidence, and security-scan helper |
 

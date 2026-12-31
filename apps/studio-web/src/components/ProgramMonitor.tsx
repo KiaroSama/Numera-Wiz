@@ -1,0 +1,495 @@
+"use client";
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Flag,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  Upload,
+} from "lucide-react";
+import { drawDemoScene } from "@/lib/demoCanvas";
+import { setPreviewFrame, setViewportRect } from "@/lib/ipc";
+import { formatTimecode } from "@/lib/presets";
+import { useStudio } from "@/lib/store";
+import { VideoScopesView } from "./ColorScopesPanels";
+
+const TOTAL_FRAMES = 642; // 00:00:26:18
+
+export function ProgramMonitor() {
+  const s = useStudio();
+  const [zoom, setZoom] = useState("Fit");
+  const [res, setRes] = useState("1/2");
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const activeClip = useMemo(() => {
+    const videoClips = s.clips.filter((c) => c.kind === "video" && c.enabled);
+    const matching = videoClips.filter(
+      (c) => s.playheadFrame >= c.startFrame && s.playheadFrame < c.startFrame + c.durationFrames,
+    );
+    return matching.at(-1) ?? videoClips[0] ?? null;
+  }, [s.clips, s.playheadFrame]);
+
+  const activeScene = activeClip?.scene ?? "ocean_sunset";
+  const activeCaption = useMemo(
+    () =>
+      s.showCaptions
+        ? (s.captions.find(
+            (c) => s.playheadFrame >= c.startFrame && s.playheadFrame <= c.endFrame,
+          ) ?? null)
+        : null,
+    [s.captions, s.playheadFrame, s.showCaptions],
+  );
+
+  // Render Canvas2D fallback immediately on mount for browser E2E & non-wgpu hosts.
+  useEffect(() => {
+    if (s.gpuStatus.active && s.midTopTab === "program") {
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    const scale = res === "Full" ? 480 : res === "1/2" ? 320 : 200;
+    const h = Math.round((scale * 9) / 16);
+    if (canvas.width !== scale || canvas.height !== h) {
+      canvas.width = scale;
+      canvas.height = h;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      drawDemoScene(
+        ctx,
+        canvas.width,
+        canvas.height,
+        activeScene,
+        s.playheadFrame / 24,
+        s.grade,
+        s.displayMode,
+      );
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeScene, res, s.displayMode, s.gpuStatus.active, s.grade, s.midTopTab, s.playheadFrame]);
+
+  // Sync transparent wgpu cutout rectangle to Tauri child HWND when native GPU surface is active.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !s.gpuStatus.active) {
+      return;
+    }
+    const send = () => {
+      const covered = s.midTopTab !== "program" || s.mode !== "edit" || s.dialog !== null;
+      if (covered) {
+        void setViewportRect(0, 0, 0, 0);
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      void setViewportRect(
+        Math.round(r.left * dpr),
+        Math.round(r.top * dpr),
+        Math.round(r.width * dpr),
+        Math.round(r.height * dpr),
+      );
+    };
+    send();
+    const ro = new ResizeObserver(send);
+    ro.observe(el);
+    window.addEventListener("resize", send);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", send);
+      void setViewportRect(0, 0, 0, 0);
+    };
+  }, [s.dialog, s.gpuStatus.active, s.midTopTab, s.mode]);
+
+  const progressPct = Math.min(100, Math.max(0, (s.playheadFrame / TOTAL_FRAMES) * 100));
+  const useTransparentGpu = s.gpuStatus.active && s.midTopTab === "program" && s.dialog === null;
+
+  // Sync live scene/time to the native DX12/Vulkan swapchain when transparent GPU cutout is active.
+  useEffect(() => {
+    if (!useTransparentGpu) {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      void setPreviewFrame(activeScene, s.playheadFrame / 24);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeScene, s.playheadFrame, useTransparentGpu]);
+
+  return (
+    <section
+      aria-label="Program Monitor"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      style={{ backgroundColor: useTransparentGpu ? "transparent" : "var(--nw-surface-1)" }}
+    >
+      <div
+        className="flex h-[28px] shrink-0 items-center justify-between border-b px-2"
+        style={{ backgroundColor: "var(--nw-surface-1)", borderColor: "var(--nw-border)" }}
+      >
+        <div role="tablist" aria-label="Monitor tabs" className="flex items-center gap-1">
+          {[
+            { id: "program", label: "Program" },
+            { id: "scopes", label: "Video Scopes" },
+            { id: "color_ref", label: "Reference" },
+          ].map((t) => {
+            const active = s.midTopTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => s.setMidTopTab(t.id)}
+                className="cursor-pointer rounded-t px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--nw-hover)]"
+                style={{
+                  color: active ? "var(--nw-text)" : "var(--nw-muted)",
+                  borderBottom: active ? "2px solid var(--nw-accent)" : "2px solid transparent",
+                }}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <select
+          aria-label="Display mode"
+          value={s.displayMode}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (
+              val === "composite" ||
+              val === "red" ||
+              val === "green" ||
+              val === "blue" ||
+              val === "alpha"
+            ) {
+              s.setDisplayMode(val);
+            }
+          }}
+          className="h-5 cursor-pointer rounded border px-1.5 text-[11px] outline-none"
+          style={{
+            backgroundColor: "var(--nw-surface-2)",
+            borderColor: "var(--nw-border)",
+            color: "var(--nw-text)",
+          }}
+        >
+          <option value="composite">Composite</option>
+          <option value="red">Red Channel</option>
+          <option value="green">Green Channel</option>
+          <option value="blue">Blue Channel</option>
+          <option value="alpha">Alpha</option>
+        </select>
+      </div>
+
+      {s.midTopTab === "scopes" ? (
+        <VideoScopesView scene={activeScene} />
+      ) : (
+        <div
+          className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-2"
+          style={{
+            backgroundColor: useTransparentGpu ? "transparent" : "var(--nw-canvas)",
+          }}
+        >
+          <div
+            ref={viewportRef}
+            className="relative aspect-video max-h-full w-full max-w-[960px] overflow-hidden border"
+            style={{
+              borderColor: "var(--nw-border)",
+              backgroundColor: useTransparentGpu ? "transparent" : "#0b0d12",
+              boxShadow: useTransparentGpu ? "0 0 0 2400px var(--nw-canvas)" : undefined,
+            }}
+          >
+            {/* Primary canvas kept mounted for browser E2E & non-wgpu hosts */}
+            <canvas
+              id="canvas"
+              ref={canvasRef}
+              width={320}
+              height={180}
+              aria-label="Program video frame"
+              className="block h-full w-full object-contain"
+              style={{ opacity: useTransparentGpu ? 0 : 1 }}
+            />
+
+            {s.prefs.showRulers ? (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-3 border-b bg-black/50 text-[8px]"
+                  style={{ borderColor: "var(--nw-border)", color: "var(--nw-muted)" }}
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-3 border-r bg-black/50"
+                  style={{ borderColor: "var(--nw-border)" }}
+                />
+              </>
+            ) : null}
+
+            {s.prefs.safeMargins ? (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-[10%] border border-dashed border-white/35"
+              >
+                <div className="h-full w-full border border-dashed border-white/20" />
+              </div>
+            ) : null}
+
+            {s.prefs.showGuides
+              ? s.guides.map((g) => (
+                  <div
+                    key={g.id}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bg-cyan-400/75"
+                    style={
+                      g.axis === "h"
+                        ? { left: 0, right: 0, top: `${g.pct}%`, height: "1px" }
+                        : { top: 0, bottom: 0, left: `${g.pct}%`, width: "1px" }
+                    }
+                  />
+                ))
+              : null}
+
+            {s.layers
+              .filter((l) => l.visible)
+              .map((layer) => (
+                <div
+                  key={layer.id}
+                  onClick={() => s.setSelectedLayerId(layer.id)}
+                  className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer select-none"
+                  style={{ left: `${layer.x * 100}%`, top: `${layer.y * 100}%` }}
+                >
+                  {layer.kind === "text" ? (
+                    <span
+                      className="font-semibold drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
+                      style={{
+                        color: layer.color,
+                        fontSize: `${Math.max(12, layer.size * 0.5)}px`,
+                      }}
+                    >
+                      {layer.text}
+                    </span>
+                  ) : (
+                    <div
+                      style={{
+                        width: `${Math.max(24, layer.size * 0.45)}px`,
+                        height: `${Math.max(24, layer.size * 0.45)}px`,
+                        backgroundColor: layer.color,
+                        opacity: 0.85,
+                        borderRadius: layer.kind === "ellipse" ? "9999px" : "2px",
+                        clipPath:
+                          layer.kind === "polygon"
+                            ? "polygon(50% 0%, 100% 38%, 82% 100%, 18% 100%, 0% 38%)"
+                            : undefined,
+                      }}
+                    />
+                  )}
+                </div>
+              ))}
+
+            {activeCaption ? (
+              <div className="pointer-events-none absolute inset-x-0 bottom-5 flex justify-center px-6">
+                <div className="rounded bg-black/75 px-3 py-1 text-center text-[13px] text-white shadow">
+                  {activeCaption.text}
+                </div>
+              </div>
+            ) : null}
+
+            {s.midTopTab === "color_ref" ? (
+              <div className="pointer-events-none absolute top-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
+                Reference Frame · {activeClip?.name ?? "None"}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {/* Timecode + Scrubber + 14 Transport Controls */}
+      <div
+        className="shrink-0 border-t px-3 py-1.5"
+        style={{
+          backgroundColor: "var(--nw-surface-1)",
+          borderColor: "var(--nw-border)",
+        }}
+      >
+        <div className="mb-1 flex items-center justify-between gap-2 text-[12px]">
+          <div className="flex items-center gap-2">
+            <span className="font-mono font-semibold" style={{ color: "var(--nw-accent)" }}>
+              {formatTimecode(s.playheadFrame)}
+            </span>
+            <select
+              aria-label="Monitor zoom"
+              value={zoom}
+              onChange={(e) => setZoom(e.target.value)}
+              className="h-5 cursor-pointer rounded border px-1 text-[11px]"
+              style={{
+                backgroundColor: "var(--nw-surface-2)",
+                borderColor: "var(--nw-border)",
+                color: "var(--nw-text)",
+              }}
+            >
+              <option>Fit</option>
+              <option>50%</option>
+              <option>100%</option>
+              <option>200%</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Playback resolution"
+              value={res}
+              onChange={(e) => setRes(e.target.value)}
+              className="h-5 cursor-pointer rounded border px-1 text-[11px]"
+              style={{
+                backgroundColor: "var(--nw-surface-2)",
+                borderColor: "var(--nw-border)",
+                color: "var(--nw-text)",
+              }}
+            >
+              <option>Full</option>
+              <option>1/2</option>
+              <option>1/4</option>
+            </select>
+            <span className="font-mono" style={{ color: "var(--nw-muted)" }}>
+              {formatTimecode(TOTAL_FRAMES)}
+            </span>
+          </div>
+        </div>
+
+        <div className="relative mb-1.5 flex h-4 items-center">
+          <input
+            type="range"
+            aria-label="Program timeline scrubber"
+            min={0}
+            max={TOTAL_FRAMES}
+            value={s.playheadFrame}
+            onChange={(e) => s.setPlayheadFrame(Number(e.target.value))}
+            className="h-1 w-full cursor-pointer accent-[var(--nw-accent)]"
+          />
+          {s.markers.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              title={`${m.name} (${formatTimecode(m.frame)})`}
+              aria-label={`Jump to marker ${m.name}`}
+              onClick={() => s.setPlayheadFrame(m.frame)}
+              className="absolute -top-0.5 h-2.5 w-2 -translate-x-1/2 cursor-pointer rounded-sm"
+              style={{
+                left: `${Math.min(100, (m.frame / TOTAL_FRAMES) * 100)}%`,
+                backgroundColor: m.color,
+              }}
+            />
+          ))}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none sr-only"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        <div className="flex items-center justify-center gap-1">
+          <button
+            type="button"
+            title="Add Marker (M)"
+            aria-label="Add Marker"
+            onClick={() => s.addMarker()}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <Flag className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Mark In (I)"
+            aria-label="Mark In"
+            onClick={() => s.setInFrame(s.playheadFrame)}
+            className="h-6 cursor-pointer rounded px-1.5 font-mono text-[12px] hover:bg-[var(--nw-hover)]"
+          >
+            {"{"}
+          </button>
+          <button
+            type="button"
+            title="Mark Out (O)"
+            aria-label="Mark Out"
+            onClick={() => s.setOutFrame(s.playheadFrame)}
+            className="h-6 cursor-pointer rounded px-1.5 font-mono text-[12px] hover:bg-[var(--nw-hover)]"
+          >
+            {"}"}
+          </button>
+          <button
+            type="button"
+            title="Go to In"
+            aria-label="Go to In"
+            onClick={() => s.setPlayheadFrame(s.inFrame ?? 0)}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <SkipBack className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Step Back 1 Frame"
+            aria-label="Step Back"
+            onClick={() => s.setPlayheadFrame(Math.max(0, s.playheadFrame - 1))}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={s.playing ? "Pause (Space)" : "Play (Space)"}
+            aria-label={s.playing ? "Pause" : "Play"}
+            onClick={() => s.setPlaying((p) => !p)}
+            className="flex h-6 w-7 cursor-pointer items-center justify-center rounded text-white"
+            style={{ backgroundColor: "var(--nw-accent)" }}
+          >
+            {s.playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            title="Step Forward 1 Frame"
+            aria-label="Step Forward"
+            onClick={() => s.setPlayheadFrame(Math.min(TOTAL_FRAMES, s.playheadFrame + 1))}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Go to Out"
+            aria-label="Go to Out"
+            onClick={() => s.setPlayheadFrame(s.outFrame ?? TOTAL_FRAMES)}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <SkipForward className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Export Frame"
+            aria-label="Export Frame"
+            onClick={() => s.setDialog("export_frame")}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <Camera className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Export Media"
+            aria-label="Export Media"
+            onClick={() => s.setMode("export")}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <Upload className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}

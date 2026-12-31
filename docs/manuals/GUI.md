@@ -1,8 +1,9 @@
 # Shared media workspace
 
 The shared workspace supports media registration, stream cleanup, selected
-project edits and preview. The initial portable packages include the local
-browser assets and CPU media component.
+project edits and preview. Portable packages embed the Next.js static Web UI
+and detect your system FFmpeg automatically (or accept a custom path in
+**Preferences -> External FFmpeg**).
 
 ## Open and import
 

@@ -14,7 +14,22 @@ fn main() {
             "cargo:rustc-link-arg-bin=Numera-Wiz=/EXPORT:AmdPowerXpressRequestHighPerformance,DATA"
         );
         #[cfg(windows)]
-        embed_windows_icon(&target);
+        if env::var_os("CARGO_FEATURE_DESKTOP").is_none() {
+            embed_windows_icon(&target);
+        }
+    }
+    if env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
+        #[cfg(windows)]
+        tauri_build::try_build(
+            tauri_build::Attributes::new().windows_attributes(
+                tauri_build::WindowsAttributes::new()
+                    .window_icon_path("../../assets/branding/numera-wiz.ico"),
+            ),
+        )
+        .expect("Tauri Windows resource build");
+        #[cfg(not(windows))]
+        tauri_build::try_build(tauri_build::Attributes::new())
+            .expect("Tauri desktop resource build");
     }
     media_build::generate();
     println!("cargo:rerun-if-env-changed=NW_EMBED_WEB_DIR");
@@ -48,7 +63,7 @@ fn main() {
         "UI source identity mismatch"
     );
     let assets = manifest["assets"].as_array().expect("asset records");
-    assert!(assets.len() <= 64);
+    assert!(assets.len() <= 512);
     let mut code = format!(
         "pub const UI_SOURCE: &str = {:?};\npub const ASSETS: &[Asset] = &[\n",
         manifest["source"].as_str().expect("source")
@@ -59,24 +74,36 @@ fn main() {
         let path = PathBuf::from(name);
         assert!(
             !path.is_absolute()
+                && !name.contains("..")
                 && path
                     .components()
                     .all(|part| matches!(part, std::path::Component::Normal(_)))
         );
-        assert!(name == "index.html" || name.starts_with("assets/"));
         let mime = asset["mime"].as_str().expect("MIME");
         assert!(
             [
                 "application/wasm",
                 "application/javascript",
-                "image/png",
+                "application/json",
                 "text/css",
-                "text/html; charset=utf-8"
+                "text/html; charset=utf-8",
+                "text/plain; charset=utf-8",
+                "image/png",
+                "image/svg+xml",
+                "image/x-icon",
+                "font/woff2",
             ]
-            .contains(&mime)
+            .contains(&mime),
+            "Unexpected embedded asset MIME: {mime}"
         );
+        let canon_dir = directory.canonicalize().expect("canonicalize web dir");
         let full = directory.join(&path);
-        let bytes = fs::read(&full).expect("asset bytes");
+        let canon_full = full.canonicalize().expect("canonicalize asset path");
+        assert!(
+            canon_full.starts_with(&canon_dir),
+            "Embedded asset escapes web dir: {name}"
+        );
+        let bytes = fs::read(&canon_full).expect("asset bytes");
         total = total.checked_add(bytes.len()).expect("asset byte overflow");
         assert!(total <= 64 * 1024 * 1024);
         assert_eq!(asset["bytes"].as_u64(), Some(bytes.len() as u64));

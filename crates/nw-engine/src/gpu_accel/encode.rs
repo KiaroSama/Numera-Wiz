@@ -45,7 +45,8 @@ pub fn gpu_encode_args(
     low_latency: bool,
 ) -> Vec<String> {
     let mut args = vec!["-c:v".into(), encoder.into()];
-    let quality = crf.unwrap_or(18).clamp(1, 51).to_string();
+    let max_cq = if encoder == "av1_nvenc" { 63 } else { 51 };
+    let quality = crf.unwrap_or(18).clamp(1, max_cq).to_string();
     let max_speed = low_latency || tuning == GpuTuningMode::MaxThroughput;
     let max_quality = !low_latency && tuning == GpuTuningMode::MaxQuality;
 
@@ -62,10 +63,16 @@ pub fn gpu_encode_args(
             } else if max_speed {
                 args.extend(["-tune", "ll", "-surfaces", "16"].map(str::to_owned));
             } else {
+                // FFmpeg 9.1 exposes `-tune uhq` on hevc_nvenc and av1_nvenc for MaxQuality.
+                let nv_tune = if max_quality && matches!(encoder, "hevc_nvenc" | "av1_nvenc") {
+                    "uhq"
+                } else {
+                    "hq"
+                };
                 args.extend(
                     [
                         "-tune",
-                        "hq",
+                        nv_tune,
                         "-spatial-aq",
                         "1",
                         "-temporal-aq",
@@ -708,5 +715,17 @@ mod tests {
         assert!(ull.contains(&"p2".to_owned()));
         assert!(ull.contains(&"ull".to_owned()));
         assert!(ull.contains(&"-bf".to_owned()));
+
+        let av1_uhq = gpu_encode_args(
+            GpuBackend::Cuda,
+            "av1_nvenc",
+            GpuTuningMode::MaxQuality,
+            Preset::Slow,
+            Some(63),
+            None,
+            false,
+        );
+        assert!(av1_uhq.contains(&"uhq".to_owned()));
+        assert!(av1_uhq.contains(&"63".to_owned()));
     }
 }

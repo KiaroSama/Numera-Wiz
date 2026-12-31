@@ -1,6 +1,6 @@
 # Numera Wiz Studio Design System
 
-Numera Wiz ships a precision, dark-first desktop and WASM UI (`crates/nw-ui/src/theme.rs`) inspired by studio's multi-track editing ergonomics and tuned to the Numera Wiz Cobalt Cyan brand palette.
+Numera Wiz ships a precision, dark-first desktop and browser Studio UI (`apps/studio-web`, built with Next.js 16, strict TypeScript, and Tailwind CSS v4) paired with a native `wgpu 31` Program Monitor surface (`crates/nw-gpu`, `DX12` default on Windows and runtime-switchable to `Vulkan`).
 
 ## Color Themes
 
@@ -29,7 +29,7 @@ Radii are `radius_sm = 6px`, `radius_md = 8px`, header height `header_h = 44px`,
 ## Typography
 
 - **Primary UI font:** `Vazirmatn` (`Regular`, `Medium`, `Bold`), embedded at compile time from `assets/fonts/`. Supports Latin and Persian/RTL glyphs natively.
-- **Numeric / code / timecode font:** Built-in egui `Monospace` (tabular numerals) with `Vazirmatn` appended as fallback so Unicode stream or clip titles render cleanly inside monospace readouts.
+- **Numeric / code / timecode font:** `JetBrains Mono` / monospace (tabular numerals) with `Vazirmatn` fallback so Unicode stream or clip titles render cleanly inside monospace readouts.
 - **Scale:** Section header `16px Bold`, panel heading `15.5px Bold`, body `13px Regular`, buttons/nav `12.5px Medium`, monospace readouts `11–12px`, pills/eyebrows `10.5–11px Bold`.
 
 ## Numeric Bounds & Overflow Prevention
@@ -37,7 +37,7 @@ Radii are `radius_sm = 6px`, `radius_md = 8px`, header height `header_h = 44px`,
 Every number, byte count, duration, stream index, job ID, and timeline ruler readout follows three rules:
 
 1. **Human-unit formatting:** Use `theme::format_bytes` (`B`, `KiB`, `MiB`, `GiB`) and `theme::format_duration_us` (`HH:MM:SS.mmm`), keeping exact raw values in hover tooltips.
-2. **Bounded containers:** Render counters and metrics inside `theme::numeric_chip(ui, t, value, max_width, tooltip)` with `TextWrapMode::Truncate`. Use `ui.add_sized([88.0, 22.0], egui::DragValue::...)` and bounded `Slider` widths inside Inspector cards.
+2. **Bounded containers:** Render counters and metrics inside fixed-width tabular-numeral chips (`truncate`) and bounded sliders inside Inspector cards so narrow docked panels never overflow.
 3. **Disjoint painter clip rects:** All custom canvas drawing (timeline ruler start/end timecodes, track headers, track lane rails, clip preview bars) paints strictly inside `painter.with_clip_rect(...)` so long rationals or narrow windows never bleed across borders.
 
 ## Workspace Map

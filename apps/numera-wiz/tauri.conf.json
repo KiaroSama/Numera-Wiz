@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Numera Wiz",
+  "version": "2.0.0",
+  "identifier": "dev.kiarosama.numera-wiz",
+  "build": {
+    "frontendDist": "../studio-web/out"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Numera Wiz",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "decorations": false,
+        "transparent": true,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' asset: http://asset.localhost; img-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "../../assets/branding/numera-wiz.ico",
+      "../../assets/branding/numera-wiz-256.png"
+    ]
+  }
+}

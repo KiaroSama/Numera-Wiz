@@ -2,9 +2,9 @@
 const LOG_TARGET: &str = module_path!();
 mod credential_issuance;
 mod download;
-#[cfg(feature = "desktop")]
+#[cfg(all(test, feature = "desktop"))]
 mod native_audio;
-#[cfg(feature = "desktop")]
+#[cfg(all(test, feature = "desktop"))]
 mod native_picture;
 mod owner_connection;
 pub(crate) use owner_connection::LauncherRoute;
@@ -217,7 +217,7 @@ pub struct NativeClient {
     pub profile: Option<String>,
     http: reqwest::Client,
     cached: Arc<Mutex<Option<OwnerRecord>>>,
-    #[cfg(feature = "desktop")]
+    #[cfg(all(test, feature = "desktop"))]
     native_picture_attachment: Arc<Mutex<()>>,
     credential: Arc<CredentialSession>,
     binding: Arc<Mutex<SessionBinding>>,
@@ -457,7 +457,7 @@ impl NativeClient {
             profile,
             http: credential_issuance::owner_http_builder().build()?,
             cached: Arc::new(Mutex::new(None)),
-            #[cfg(feature = "desktop")]
+            #[cfg(all(test, feature = "desktop"))]
             native_picture_attachment: Arc::new(Mutex::new(())),
             credential: Arc::new(CredentialSession::new(lifetime)),
             binding: Arc::new(Mutex::new(SessionBinding::default())),
@@ -509,7 +509,7 @@ impl NativeClient {
             profile,
             http: credential_issuance::owner_http_builder().build()?,
             cached: Arc::new(Mutex::new(None)),
-            #[cfg(feature = "desktop")]
+            #[cfg(all(test, feature = "desktop"))]
             native_picture_attachment: Arc::new(Mutex::new(())),
             credential: Arc::new(CredentialSession::new(lifetime)),
             binding: Arc::new(Mutex::new(SessionBinding::default())),

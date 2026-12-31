@@ -21,7 +21,7 @@ impl NativeClient {
         frame_rate: Rational,
         audio: bool,
         mailbox: &NativePictureMailbox,
-        ctx: &eframe::egui::Context,
+        ctx: &nw_gpu::RepaintContext,
     ) -> Result<()> {
         let selection: ProgramSegmentInput = commands::parse(capture.params.clone())?;
         selection
@@ -115,7 +115,7 @@ impl NativeClient {
 async fn refresh_while_visible(
     lease: &ProgramMonitorConnection,
     mailbox: &NativePictureMailbox,
-    ctx: &eframe::egui::Context,
+    ctx: &nw_gpu::RepaintContext,
 ) -> Result<()> {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -126,7 +126,7 @@ async fn refresh_while_visible(
 async fn refresh_display(
     lease: &ProgramMonitorConnection,
     mailbox: &NativePictureMailbox,
-    ctx: &eframe::egui::Context,
+    ctx: &nw_gpu::RepaintContext,
 ) -> Result<()> {
     let expires = lease.refresh().await?;
     mailbox.set_display_deadline(expires);
@@ -139,7 +139,7 @@ async fn present(
     input: VerifiedProgramInput,
     profile: NativePreviewProfile,
     mailbox: &NativePictureMailbox,
-    ctx: &eframe::egui::Context,
+    ctx: &nw_gpu::RepaintContext,
     cancel: &CancellationToken,
 ) -> Result<()> {
     let sample_frames = if profile.audio {

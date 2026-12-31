@@ -50,4 +50,5 @@ pub mod storage_paths;
 
 pub mod generation_restoration;
 pub mod project_lease;
+pub mod windows_gpu_child;
 pub mod windows_titlebar;

@@ -276,11 +276,11 @@ pub(super) async fn run(
     };
     let before = serde_json::to_value(profile()).unwrap();
     let revision = profile().revision.to_string();
-    let mut assets = crate::web_assets::ASSETS
+    let index = crate::web_assets::ASSETS
         .iter()
-        .filter(|asset| asset.path.ends_with(".wasm"));
-    let wasm = assets.next().expect("Exact embedded WASM application");
-    assert!(assets.next().is_none());
+        .find(|asset| asset.path == "index.html")
+        .expect("Embedded Next.js index.html asset");
+    let _wasm = index;
     {
         let mut observed = fixture.observed_reports.lock().await;
         observed.clear();

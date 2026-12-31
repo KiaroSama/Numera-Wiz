@@ -6,6 +6,8 @@ mod cli_args;
 mod client;
 mod config_cli;
 mod desktop;
+#[cfg(feature = "desktop")]
+mod desktop_tauri;
 mod human;
 mod install_root;
 mod interactive_wizards;
@@ -119,7 +121,7 @@ fn discover_portable_components_dir(
         .map(|p| p.ffprobe_path.as_str())
         .filter(|s| !s.trim().is_empty());
     let found =
-        nw_platform::ffmpeg_discovery::discover(None, custom_ff, custom_fp, data_dir, false)?;
+        nw_platform::ffmpeg_discovery::discover(None, custom_ff, custom_fp, data_dir, true)?;
     nw_platform::ffmpeg_discovery::admitted_components_dir(&found)
 }
 

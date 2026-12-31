@@ -5,8 +5,8 @@ This guide covers routine upgrades, FFmpeg refreshes, `redb` store migrations, c
 ## Dependency updates
 
 - Review crates in small coherent batches and update `Cargo.lock` explicitly.
-- Keep pinned versions (`redb = "=5.0.1"`, `rmcp = "=3.11.0"`, `eframe = "=0.38.1"`, `quick-xml = "=0.42.0"`) synchronized with their protocol and persistence tests.
-- Major upgrades to `redb`, `rmcp`, `axum`, or `eframe` require reviewing breaking changes and running the full Cloud CI suite plus `Snyk` SCA and `Semgrep` scans before merging.
+- Keep pinned versions (`redb = "=5.0.1"`, `rmcp = "=3.17.0"`, `tauri = "2.13.1"`, `wgpu = "31.0.1"`) synchronized with their protocol and persistence tests.
+- Major upgrades to `redb`, `rmcp`, `axum`, `tauri`, or `wgpu` require reviewing breaking changes and running the full Cloud CI suite plus `Snyk` SCA and `Semgrep` scans before merging.
 - Keep `rust-toolchain.toml` pinned to one active toolchain (`1.101.0`).
 
 ## FFmpeg upgrade checklist

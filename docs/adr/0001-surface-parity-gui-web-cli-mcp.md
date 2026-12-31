@@ -12,13 +12,13 @@ Numera Wiz exposes media inspection, FFmWiz F01-F15 workflows, MuxCls stream cle
 
 Numera Wiz ships three synchronized deliverables built from one Pure Rust workspace:
 
-1. **Main binary — `Numera Wiz` (`Numera Wiz.exe` on Windows):** Desktop Studio GUI (`eframe`/`egui`), embedded offline Web WASM UI (`"Numera Wiz" serve`), full CLI, and MCP bridge (`stdio` and loopback Streamable HTTP on port `1578`).
+1. **Main binary — `Numera Wiz` (`Numera Wiz.exe` on Windows):** Desktop Studio GUI (`Tauri v2 + Next.js 16), embedded offline embedded Web UI UI (`"Numera Wiz" serve`), full CLI, and MCP bridge (`stdio` and loopback Streamable HTTP on port `1578`).
 2. **Dedicated agent CLI binary — `Numera-Wiz-cli` (`Numera-Wiz-cli.exe` on Windows):** Headless CLI and MCP bridge only. It never opens a GUI window and prints help text when invoked without a subcommand. Checked-in MCP configs and plugin templates launch `Numera-Wiz-cli` by default.
-3. **Standalone Web WASM bundle (`Numera-Wiz-v1.0.0-web.zip`):** Browser edition compiled from the exact same `nw-ui` crate and paired with the local owner API.
+3. **Standalone embedded Web UI bundle (`Numera-Wiz-v2.0.0-web.zip`):** Browser edition compiled from the exact same `apps/studio-web` crate and paired with the local owner API.
 
 ### Permanent parity rule
 
-Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP **must stay 100% synchronized**. Any feature added, changed, or removed on one surface must ship on all four surfaces in the same change.
+Desktop GUI, embedded Web UI, `Numera-Wiz-cli`, and MCP **must stay 100% synchronized**. Any feature added, changed, or removed on one surface must ship on all four surfaces in the same change.
 
 No surface may add private logic, bypass the owner service, or invent commands absent from the shared registry.
 
