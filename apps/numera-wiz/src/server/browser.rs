@@ -37,6 +37,69 @@ struct Exchange {
 pub(super) struct PairingInput {
     profile: String,
 }
+const BASE_CSP_PREFIX: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'";
+const BASE_CSP_SUFFIX: &str = "; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
+fn inline_script_csp_hashes(html: &str) -> String {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+
+    let lower = html.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let raw_bytes = html.as_bytes();
+    let mut out = String::new();
+    let mut pos = 0;
+    while let Some(rel_open) = lower[pos..].find("<script") {
+        let open = pos + rel_open;
+        let after_tag = open + "<script".len();
+        let Some(&next_b) = lower_bytes.get(after_tag) else {
+            break;
+        };
+        if !matches!(next_b, b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/') {
+            pos = after_tag;
+            continue;
+        }
+        let Some(rel_gt) = lower[after_tag..].find('>') else {
+            break;
+        };
+        let gt = after_tag + rel_gt;
+        let attrs = &lower[after_tag..gt];
+        let body_start = gt + 1;
+        let Some(rel_close) = lower[body_start..].find("</script>") else {
+            break;
+        };
+        let body_end = body_start + rel_close;
+        if !attrs.contains("src=") && body_end > body_start {
+            let digest = Sha256::digest(&raw_bytes[body_start..body_end]);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(digest);
+            out.push_str(" 'sha256-");
+            out.push_str(&encoded);
+            out.push('\'');
+        }
+        pos = body_end + "</script>".len();
+    }
+    out
+}
+
+fn content_security_policy() -> axum::http::HeaderValue {
+    static CSP: std::sync::OnceLock<axum::http::HeaderValue> = std::sync::OnceLock::new();
+    CSP.get_or_init(|| {
+        let hashes = crate::web_assets::ASSETS
+            .iter()
+            .find(|asset| asset.path == "index.html")
+            .and_then(|asset| std::str::from_utf8(asset.bytes).ok())
+            .map(inline_script_csp_hashes)
+            .unwrap_or_default();
+        let policy = format!("{BASE_CSP_PREFIX}{hashes}{BASE_CSP_SUFFIX}");
+        axum::http::HeaderValue::from_str(&policy).unwrap_or_else(|_| {
+            axum::http::HeaderValue::from_static(
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            )
+        })
+    })
+    .clone()
+}
+
 pub(super) async fn secure_headers(
     State(origin): State<OriginGuard>,
     request: Request,
@@ -71,7 +134,7 @@ pub(super) async fn secure_headers(
         "X-Content-Type-Options",
         axum::http::HeaderValue::from_static("nosniff"),
     );
-    headers.insert("Content-Security-Policy",axum::http::HeaderValue::from_static("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; script-src-attr 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"));
+    headers.insert("Content-Security-Policy", content_security_policy());
     if !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(
             header::CACHE_CONTROL,
