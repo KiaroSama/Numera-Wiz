@@ -19,5 +19,7 @@ pub fn apply_startup_window_state(window: &tauri::WebviewWindow, headless_qa: bo
         let _ = window;
     } else {
         let _ = window.maximize();
+        let _ = window.show();
+        let _ = window.set_focus();
     }
 }

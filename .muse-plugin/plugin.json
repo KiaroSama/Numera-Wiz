@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "numera-wiz",
   "displayName": "Numera Wiz",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Rust + Tauri v2 + Next.js 16 + wgpu 31 + FFmpeg media suite with 100% parity across all four surfaces: Numera Wiz (Tauri v2 + Next.js 16 Desktop & Web Studio), Numera-Wiz-cli (dedicated agent CLI + MCP on stdio and HTTP port 1578), FFmWiz F01-F15, MuxCls cleanup, and NLE editing.",
   "icon": "./assets/branding/numera-wiz.png",
   "author": {

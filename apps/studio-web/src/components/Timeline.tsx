@@ -149,7 +149,7 @@ export function Timeline() {
           }}
         >
           <div
-            className="flex h-[26px] shrink-0 items-center px-2 font-mono text-[10px]"
+            className="flex h-[32px] shrink-0 items-center px-2 font-mono text-[10px]"
             style={{
               borderBottom: "1px solid var(--nw-border)",
               color: "var(--nw-muted)",
@@ -250,139 +250,144 @@ export function Timeline() {
           </div>
         </div>
 
-        {/* Scrollable Time Ruler + Lanes */}
-        <div
-          ref={scrollRef}
-          onWheel={onWheel}
-          className="relative min-w-0 flex-1 overflow-auto"
-          style={{ backgroundColor: "var(--nw-canvas)", contain: "layout paint" }}
-        >
-          <div style={{ width: `${totalWidth}px` }} className="relative">
-            {/* Timecode Ruler (non-overlapping ticks!) */}
-            <div
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                s.setPlayheadFrame(xToFrame(e.clientX, rect));
-              }}
-              className="relative h-[26px] cursor-ew-resize select-none border-b"
-              style={{
-                backgroundColor: "var(--nw-surface-1)",
-                borderColor: "var(--nw-border)",
-              }}
-            >
-              {ticks.map((sec) => (
-                <div
-                  key={sec}
-                  className="pointer-events-none absolute top-0 h-full border-l pl-1 pt-0.5 font-mono text-[10px] whitespace-nowrap"
-                  style={{
-                    left: `${sec * pxPerSec}px`,
-                    borderColor: "var(--nw-border)",
-                    color: "var(--nw-muted)",
-                  }}
-                >
-                  {formatTimecode(sec * 24)}
-                </div>
-              ))}
-              {s.markers.map((m) => (
-                <div
-                  key={m.id}
-                  title={`${m.name} (${formatTimecode(m.frame)})`}
-                  className="pointer-events-none absolute top-0 h-3 w-2 -translate-x-1/2 rounded-b-sm"
-                  style={{ left: `${frameToX(m.frame)}px`, backgroundColor: m.color }}
-                />
-              ))}
-            </div>
-
-            {/* Track Lanes */}
-            {s.tracks.map((track) => (
+        {/* Scrollable Time Ruler + Lanes with pinned Master Mix footer */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div
+            ref={scrollRef}
+            onWheel={onWheel}
+            className="relative min-h-0 flex-1 overflow-auto"
+            style={{ backgroundColor: "var(--nw-canvas)", contain: "layout paint" }}
+          >
+            <div style={{ width: `${totalWidth}px` }} className="relative">
+              {/* Timecode Ruler (timestamps on top row, markers docked along bottom edge) */}
               <div
-                key={track.id}
-                className="relative h-[44px] border-b"
-                style={{ borderColor: "var(--nw-border)" }}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  s.setPlayheadFrame(xToFrame(e.clientX, rect));
+                }}
+                className="relative h-[32px] cursor-ew-resize select-none border-b"
+                style={{
+                  backgroundColor: "var(--nw-surface-1)",
+                  borderColor: "var(--nw-border)",
+                }}
               >
-                {s.clips
-                  .filter((c) => c.trackId === track.id)
-                  .map((clip) => {
-                    const selected = s.selectedClipId === clip.id;
-                    const left = frameToX(clip.startFrame);
-                    const width = Math.max(24, frameToX(clip.durationFrames));
-                    return (
-                      <button
-                        key={clip.id}
-                        type="button"
-                        onClick={() => s.setSelectedClipId(clip.id)}
-                        className="absolute top-[3px] bottom-[3px] flex cursor-pointer flex-col overflow-hidden rounded border text-left transition-shadow"
-                        style={{
-                          left: `${left}px`,
-                          width: `${width}px`,
-                          borderColor: selected ? "#ffffff" : clip.labelHex,
-                          boxShadow: selected ? "0 0 0 1px var(--nw-accent)" : undefined,
-                          opacity: clip.enabled ? 1 : 0.45,
-                          backgroundColor: clip.labelHex,
-                        }}
-                      >
-                        <div className="flex h-[15px] w-full shrink-0 items-center justify-between bg-black/35 px-1 text-[10px] font-medium text-white">
-                          <span className="truncate">{clip.name}</span>
-                          {clip.hasEffects ? (
-                            <span className="ml-1 shrink-0 rounded bg-emerald-500/80 px-0.5 text-[8px]">
-                              fx
-                            </span>
-                          ) : null}
-                        </div>
-                        {clip.kind === "video" ? (
-                          <div
-                            className="relative flex-1 w-full"
-                            style={{ background: clipThumbBackground(clip.scene) }}
-                          >
-                            {clip.hasTransitionIn ? (
-                              <span
-                                aria-hidden="true"
-                                className="absolute inset-y-0 left-0 flex w-3 items-center justify-center bg-white/25 text-[9px] text-white"
-                              >
-                                ×
+                {ticks.map((sec) => (
+                  <div
+                    key={sec}
+                    className="pointer-events-none absolute top-0 h-full border-l pl-1.5 pt-0.5 font-mono text-[10px] whitespace-nowrap"
+                    style={{
+                      left: `${sec * pxPerSec}px`,
+                      borderColor: "var(--nw-border)",
+                      color: "var(--nw-muted)",
+                    }}
+                  >
+                    {formatTimecode(sec * 24)}
+                  </div>
+                ))}
+                {s.markers.map((m) => (
+                  <div
+                    key={m.id}
+                    title={`${m.name} (${formatTimecode(m.frame)})`}
+                    className="pointer-events-none absolute bottom-0 h-2.5 w-2 -translate-x-1/2 rounded-t-sm"
+                    style={{ left: `${frameToX(m.frame)}px`, backgroundColor: m.color }}
+                  />
+                ))}
+              </div>
+
+              {/* Track Lanes */}
+              {s.tracks.map((track) => (
+                <div
+                  key={track.id}
+                  className="relative h-[44px] border-b"
+                  style={{ borderColor: "var(--nw-border)" }}
+                >
+                  {s.clips
+                    .filter((c) => c.trackId === track.id)
+                    .map((clip) => {
+                      const selected = s.selectedClipId === clip.id;
+                      const left = frameToX(clip.startFrame);
+                      const width = Math.max(24, frameToX(clip.durationFrames));
+                      return (
+                        <button
+                          key={clip.id}
+                          type="button"
+                          onClick={() => s.setSelectedClipId(clip.id)}
+                          className="absolute top-[3px] bottom-[3px] flex cursor-pointer flex-col overflow-hidden rounded border text-left transition-shadow"
+                          style={{
+                            left: `${left}px`,
+                            width: `${width}px`,
+                            borderColor: selected ? "#ffffff" : clip.labelHex,
+                            boxShadow: selected ? "0 0 0 1px var(--nw-accent)" : undefined,
+                            opacity: clip.enabled ? 1 : 0.45,
+                            backgroundColor: clip.labelHex,
+                          }}
+                        >
+                          <div className="flex h-[15px] w-full shrink-0 items-center justify-between bg-black/35 px-1 text-[10px] font-medium text-white">
+                            <span className="truncate">{clip.name}</span>
+                            {clip.hasEffects ? (
+                              <span className="ml-1 shrink-0 rounded bg-emerald-500/80 px-0.5 text-[8px]">
+                                fx
                               </span>
                             ) : null}
                           </div>
-                        ) : (
-                          <div
-                            className="flex-1 w-full"
-                            style={{
-                              background:
-                                "repeating-linear-gradient(90deg, rgba(255,255,255,0.22) 0px, rgba(255,255,255,0.22) 2px, transparent 2px, transparent 5px)",
-                            }}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
+                          {clip.kind === "video" ? (
+                            <div
+                              className="relative flex-1 w-full"
+                              style={{ background: clipThumbBackground(clip.scene) }}
+                            >
+                              {clip.hasTransitionIn ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute inset-y-0 left-0 flex w-3 items-center justify-center bg-white/25 text-[9px] text-white"
+                                >
+                                  ×
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <div
+                              className="flex-1 w-full"
+                              style={{
+                                background:
+                                  "repeating-linear-gradient(90deg, rgba(255,255,255,0.22) 0px, rgba(255,255,255,0.22) 2px, transparent 2px, transparent 5px)",
+                              }}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                </div>
+              ))}
+
+              {/* CTI Playhead */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#3b82f6]"
+                style={{ left: `${frameToX(s.playheadFrame)}px` }}
+              >
+                <div className="h-2.5 w-2.5 -translate-x-1/2 rounded-b-sm bg-[#3b82f6]" />
               </div>
-            ))}
-
-            {/* Master Mix Slider bar */}
-            <div
-              className="flex h-[26px] items-center border-t px-3"
-              style={{ borderColor: "var(--nw-border)" }}
-            >
-              <input
-                type="range"
-                aria-label="Master audio mix level"
-                min={-48}
-                max={12}
-                step={0.5}
-                value={masterMix}
-                onChange={(e) => setMasterMix(Number(e.target.value))}
-                className="h-1 w-56 cursor-pointer accent-[var(--nw-accent)]"
-              />
             </div>
+          </div>
 
-            {/* CTI Playhead */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#3b82f6]"
-              style={{ left: `${frameToX(s.playheadFrame)}px` }}
-            >
-              <div className="h-2.5 w-2.5 -translate-x-1/2 rounded-b-sm bg-[#3b82f6]" />
-            </div>
+          {/* Pinned Master Mix Slider footer aligned with track-header Mix row */}
+          <div
+            className="flex h-[26px] shrink-0 items-center border-t px-3"
+            style={{
+              backgroundColor: "var(--nw-surface-1)",
+              borderColor: "var(--nw-border)",
+            }}
+          >
+            <input
+              type="range"
+              aria-label="Master audio mix level"
+              min={-48}
+              max={12}
+              step={0.5}
+              value={masterMix}
+              onChange={(e) => setMasterMix(Number(e.target.value))}
+              className="h-1 w-56 cursor-pointer accent-[var(--nw-accent)]"
+            />
           </div>
         </div>
       </div>

@@ -70,7 +70,7 @@ function StudioShell() {
   const [topPct, setTopPct] = useState(58);
   const [leftPct, setLeftPct] = useState(28);
   const [rightWidth, setRightWidth] = useState(330);
-  const [projWidth, setProjWidth] = useState(330);
+  const [projWidth, setProjWidth] = useState(400);
   const [dragAxis, setDragAxis] = useState<null | "h" | "top-l" | "top-r" | "bot-l">(null);
 
   // Strip one-use #pair= fragment immediately so browser_e2e.py never leaks pairing tokens.
@@ -119,22 +119,11 @@ function StudioShell() {
     };
   }, [dragAxis]);
 
-  const gpuCutoutActive =
-    s.gpuStatus.active && s.mode === "edit" && s.midTopTab === "program" && s.dialog === null;
-
-  useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.gpuSurface = gpuCutoutActive ? "active" : "inactive";
-    return () => {
-      root.dataset.gpuSurface = "inactive";
-    };
-  }, [gpuCutoutActive]);
-
   return (
     <div
       className="flex h-screen w-screen flex-col overflow-hidden"
       style={{
-        backgroundColor: gpuCutoutActive ? "transparent" : "var(--nw-canvas)",
+        backgroundColor: "var(--nw-canvas)",
         color: "var(--nw-text)",
       }}
     >

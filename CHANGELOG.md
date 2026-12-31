@@ -2,6 +2,13 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [2.0.1] - 2026-12-31
+
+### Fixed
+- **Program Monitor live GPU WebGL2 preview (`apps/studio-web/src/lib/webglProgram.ts`, `ProgramMonitor.tsx`):** renders all 6 demo scenes, live `ColorGrade`, and channel display modes directly on GPU via WebGL2 (with Canvas2D fallback) over an opaque Tauri window (`"transparent": false`, `"visible": false`), eliminating the solid white viewport box while keeping the native DX12-first `wgpu 31` child `HWND` (`nvspcap64.dll` / `D3D12Core.dll`) active and synced.
+- **Zero headless focus theft (`crates/nw-platform/src/windows_titlebar.rs`, `window_chrome.rs`):** creates the window hidden and shows `NUMERA_WIZ_HEADLESS_WINDOW=1` strictly with `HWND_BOTTOM | SWP_NOACTIVATE | SWP_SHOWWINDOW` (maximizes/focuses only in normal interactive launches).
+- **Timeline & Project layout polish (`Timeline.tsx`, `StudioApp.tsx`):** separates marker diamonds cleanly beneath the `32 px` timecode ruler labels, pins the `Mix` slider bar flush with the left track-header footer outside the scroll container, and widens the default bottom-left `Project` dock from `330 px` to `400 px`.
+
 ## [2.0.0] - 2026-12-31
 
 Migrates the desktop and browser Studio frontend from `egui/eframe/WASM` to **Tauri v2 + Next.js 16 (static export) + strict TypeScript + Tailwind CSS v4 + `wgpu 31` (`DX12` / `Vulkan`)** while keeping 100% of the Rust core, `Numera-Wiz-cli`, and MCP (`stdio` + loopback HTTP `1578`).

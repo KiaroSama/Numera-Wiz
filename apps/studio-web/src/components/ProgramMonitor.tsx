@@ -16,6 +16,7 @@ import { drawDemoScene } from "@/lib/demoCanvas";
 import { setPreviewFrame, setViewportRect } from "@/lib/ipc";
 import { formatTimecode } from "@/lib/presets";
 import { useStudio } from "@/lib/store";
+import { tryRenderWebglFrame } from "@/lib/webglProgram";
 import { VideoScopesView } from "./ColorScopesPanels";
 
 const TOTAL_FRAMES = 642; // 00:00:26:18
@@ -46,26 +47,39 @@ export function ProgramMonitor() {
     [s.captions, s.playheadFrame, s.showCaptions],
   );
 
-  // Render Canvas2D fallback immediately on mount for browser E2E & non-wgpu hosts.
+  // Render live GPU WebGL2 preview (with Canvas2D fallback for jsdom/non-WebGL2 hosts).
   useEffect(() => {
-    if (s.gpuStatus.active && s.midTopTab === "program") {
-      return;
-    }
     const canvas = canvasRef.current;
     if (!canvas) {
       return;
     }
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      return;
-    }
-    const scale = res === "Full" ? 480 : res === "1/2" ? 320 : 200;
+    const scale = res === "Full" ? 960 : res === "1/2" ? 640 : 320;
     const h = Math.round((scale * 9) / 16);
     if (canvas.width !== scale || canvas.height !== h) {
       canvas.width = scale;
       canvas.height = h;
     }
     const raf = window.requestAnimationFrame(() => {
+      const rendered = tryRenderWebglFrame(
+        canvas,
+        activeScene,
+        s.playheadFrame / 24,
+        s.grade,
+        s.displayMode,
+      );
+      if (rendered) {
+        return;
+      }
+      const fallbackW = res === "Full" ? 480 : res === "1/2" ? 320 : 200;
+      const fallbackH = Math.round((fallbackW * 9) / 16);
+      if (canvas.width !== fallbackW || canvas.height !== fallbackH) {
+        canvas.width = fallbackW;
+        canvas.height = fallbackH;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        return;
+      }
       drawDemoScene(
         ctx,
         canvas.width,
@@ -77,7 +91,7 @@ export function ProgramMonitor() {
       );
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeScene, res, s.displayMode, s.gpuStatus.active, s.grade, s.midTopTab, s.playheadFrame]);
+  }, [activeScene, res, s.displayMode, s.grade, s.midTopTab, s.playheadFrame]);
 
   // Sync transparent wgpu cutout rectangle to Tauri child HWND when native GPU surface is active.
   useEffect(() => {
@@ -112,24 +126,23 @@ export function ProgramMonitor() {
   }, [s.dialog, s.gpuStatus.active, s.midTopTab, s.mode]);
 
   const progressPct = Math.min(100, Math.max(0, (s.playheadFrame / TOTAL_FRAMES) * 100));
-  const useTransparentGpu = s.gpuStatus.active && s.midTopTab === "program" && s.dialog === null;
 
-  // Sync live scene/time to the native DX12/Vulkan swapchain when transparent GPU cutout is active.
+  // Keep native DX12/Vulkan swapchain synced with live scene/playhead when active.
   useEffect(() => {
-    if (!useTransparentGpu) {
+    if (!s.gpuStatus.active || s.midTopTab !== "program" || s.dialog !== null) {
       return;
     }
     const raf = window.requestAnimationFrame(() => {
       void setPreviewFrame(activeScene, s.playheadFrame / 24);
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeScene, s.playheadFrame, useTransparentGpu]);
+  }, [activeScene, s.dialog, s.gpuStatus.active, s.midTopTab, s.playheadFrame]);
 
   return (
     <section
       aria-label="Program Monitor"
       className="flex min-h-0 min-w-0 flex-1 flex-col"
-      style={{ backgroundColor: useTransparentGpu ? "transparent" : "var(--nw-surface-1)" }}
+      style={{ backgroundColor: "var(--nw-surface-1)" }}
     >
       <div
         className="flex h-[28px] shrink-0 items-center justify-between border-b px-2"
@@ -196,28 +209,25 @@ export function ProgramMonitor() {
       ) : (
         <div
           className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-2"
-          style={{
-            backgroundColor: useTransparentGpu ? "transparent" : "var(--nw-canvas)",
-          }}
+          style={{ backgroundColor: "var(--nw-canvas)" }}
         >
           <div
             ref={viewportRef}
             className="relative aspect-video max-h-full w-full max-w-[960px] overflow-hidden border"
             style={{
               borderColor: "var(--nw-border)",
-              backgroundColor: useTransparentGpu ? "transparent" : "#0b0d12",
-              boxShadow: useTransparentGpu ? "0 0 0 2400px var(--nw-canvas)" : undefined,
+              backgroundColor: "#0b0d12",
             }}
           >
-            {/* Primary canvas kept mounted for browser E2E & non-wgpu hosts */}
+            {/* Always-visible GPU WebGL2 preview canvas (Canvas2D fallback in headless/jsdom). */}
             <canvas
               id="canvas"
               ref={canvasRef}
-              width={320}
-              height={180}
+              width={640}
+              height={360}
               aria-label="Program video frame"
               className="block h-full w-full object-contain"
-              style={{ opacity: useTransparentGpu ? 0 : 1 }}
+              style={{ opacity: 1 }}
             />
 
             {s.prefs.showRulers ? (

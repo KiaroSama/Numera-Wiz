@@ -7,15 +7,15 @@
     "url": "https://github.com/KiaroSama"
   },
   "metadata": {
-    "description": "Numera Wiz v2.0.0 catalog: Numera Wiz (Tauri v2 + Next.js 16 Desktop & Web Studio), Numera-Wiz-cli (agent CLI + MCP), FFmWiz F01-F15, MuxCls cleanup, and FFmpeg workflows with 100% four-surface parity.",
-    "version": "2.0.0"
+    "description": "Numera Wiz v2.0.1 catalog: Numera Wiz (Tauri v2 + Next.js 16 Desktop & Web Studio), Numera-Wiz-cli (agent CLI + MCP), FFmWiz F01-F15, MuxCls cleanup, and FFmpeg workflows with 100% four-surface parity.",
+    "version": "2.0.1"
   },
   "plugins": [
     {
       "name": "numera-wiz",
       "source": "./",
       "description": "Rust + Tauri v2 + Next.js 16 + wgpu 31 + FFmpeg media suite with 100% parity across all four surfaces: Numera Wiz (Tauri v2 + Next.js 16 Desktop & Web Studio), Numera-Wiz-cli (dedicated agent CLI + MCP on stdio and HTTP port 1578), FFmWiz F01-F15, MuxCls cleanup, and NLE editing.",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "license": "GPL-3.0-or-later",
       "homepage": "https://github.com/KiaroSama/Numera-Wiz",
       "repository": "https://github.com/KiaroSama/Numera-Wiz"

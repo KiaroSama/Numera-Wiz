@@ -38,11 +38,6 @@ body {
   line-height: 1.35;
 }
 
-html[data-gpu-surface="active"],
-html[data-gpu-surface="active"] body {
-  background: transparent !important;
-}
-
 /* Zero startup sweep! Transitions fire ONLY when user toggles theme explicitly. */
 html[data-theme-transition="user"] body,
 html[data-theme-transition="user"] .nw-pane,

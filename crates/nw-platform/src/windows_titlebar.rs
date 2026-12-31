@@ -82,8 +82,8 @@ pub fn send_window_to_bottom_work_area(hwnd_raw: isize) {
     use windows_sys::Win32::{
         Foundation::RECT,
         UI::WindowsAndMessaging::{
-            HWND_BOTTOM, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowPos,
-            SystemParametersInfoW,
+            HWND_BOTTOM, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
+            SetWindowPos, SystemParametersInfoW,
         },
     };
     if hwnd_raw == 0 {
@@ -98,7 +98,7 @@ pub fn send_window_to_bottom_work_area(hwnd_raw: isize) {
     };
     #[expect(
         unsafe_code,
-        reason = "Audited Win32 SPI_GETWORKAREA + SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE) on application-owned HWND."
+        reason = "Audited Win32 SPI_GETWORKAREA + SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE | SWP_SHOWWINDOW) on application-owned HWND."
     )]
     unsafe {
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
@@ -111,7 +111,7 @@ pub fn send_window_to_bottom_work_area(hwnd_raw: isize) {
             work.top,
             w,
             h,
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
         );
     }
 }
