@@ -145,6 +145,42 @@ fn find_chrome() -> Result<PathBuf> {
     bail!("No Chrome/Chromium executable found for browser E2E.")
 }
 
+fn read_chunked_body(stream: &mut TcpStream, initial: &[u8]) -> Result<Vec<u8>> {
+    let mut buf = initial.to_vec();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let mut scratch = [0u8; 4096];
+    loop {
+        while buf[pos..].windows(2).position(|w| w == b"\r\n").is_none() {
+            let n = stream.read(&mut scratch)?;
+            ensure!(n > 0, "truncated chunked HTTP response");
+            buf.extend_from_slice(&scratch[..n]);
+        }
+        let line_end = pos
+            + buf[pos..]
+                .windows(2)
+                .position(|w| w == b"\r\n")
+                .context("missing chunk size terminator")?;
+        let size_line = String::from_utf8_lossy(&buf[pos..line_end]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16)
+            .with_context(|| format!("invalid chunk size '{size_hex}'"))?;
+        pos = line_end + 2;
+        if size == 0 {
+            break;
+        }
+        let needed = pos + size + 2;
+        while buf.len() < needed {
+            let n = stream.read(&mut scratch)?;
+            ensure!(n > 0, "truncated chunk payload");
+            buf.extend_from_slice(&scratch[..n]);
+        }
+        out.extend_from_slice(&buf[pos..pos + size]);
+        pos += size + 2;
+    }
+    Ok(out)
+}
+
 fn loopback_request(
     port: u16,
     method: &str,
@@ -161,26 +197,38 @@ fn loopback_request(
     let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let payload = body.unwrap_or(&[]);
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {}\r\n",
-        payload.len()
-    );
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    if let Some(payload) = body {
+        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
     for (k, v) in extra_headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes())?;
-    if !payload.is_empty() {
+    if let Some(payload) = body
+        && !payload.is_empty()
+    {
         stream.write_all(payload)?;
     }
+
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .context("malformed HTTP response")?;
-    let header_str = String::from_utf8_lossy(&raw[..split]);
+    let mut scratch = [0u8; 4096];
+    let split = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = stream.read(&mut scratch)?;
+        ensure!(n > 0, "malformed HTTP response: missing header terminator");
+        raw.extend_from_slice(&scratch[..n]);
+        ensure!(
+            raw.len() < 128 * 1024,
+            "HTTP response headers exceeded 128 KiB"
+        );
+    };
+    let header_str = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let initial_body = &raw[split + 4..];
     let status = header_str
         .lines()
         .next()
@@ -191,11 +239,47 @@ fn loopback_request(
         .lines()
         .find_map(|l| {
             let (k, v) = l.split_once(':')?;
-            k.eq_ignore_ascii_case("content-type")
+            k.trim()
+                .eq_ignore_ascii_case("content-type")
                 .then(|| v.trim().to_owned())
         })
         .unwrap_or_default();
-    Ok((status, content_type, raw[split + 4..].to_vec()))
+    let content_length = header_str.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| v.trim().parse::<usize>().ok())
+            .flatten()
+    });
+    let is_chunked = header_str.lines().any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+        })
+    });
+    // Chrome's CDP HTTP server ignores `Connection: close`, so read exact framed length.
+    let resp_body = if let Some(len) = content_length {
+        let mut out = initial_body.to_vec();
+        while out.len() < len {
+            let need = (len - out.len()).min(scratch.len());
+            let n = stream.read(&mut scratch[..need])?;
+            ensure!(
+                n > 0,
+                "truncated HTTP body: got {} of {len} bytes",
+                out.len()
+            );
+            out.extend_from_slice(&scratch[..n]);
+        }
+        out.truncate(len);
+        out
+    } else if is_chunked {
+        read_chunked_body(&mut stream, initial_body)?
+    } else {
+        let mut out = initial_body.to_vec();
+        stream.read_to_end(&mut out)?;
+        out
+    };
+    Ok((status, content_type, resp_body))
 }
 
 fn wait_loopback_get(port: u16, path: &str, timeout: Duration) -> Result<(u16, String, Vec<u8>)> {

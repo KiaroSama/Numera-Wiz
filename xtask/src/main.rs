@@ -35,7 +35,7 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         }
         Err(error) => {
-            tracing::error!(%error,"Automation failed");
+            tracing::error!(detail = %error, "Automation failed");
             std::process::ExitCode::FAILURE
         }
     }
