@@ -1,5 +1,5 @@
 //! Pure-Rust WiX v5 Windows MSI builder with optional certificate-store Authenticode signing.
-//! Replaces legacy `ci/build-windows-msi.ps1`. Never accepts signing passwords via CLI arguments.
+//! Never accepts signing passwords via CLI arguments.
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};

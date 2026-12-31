@@ -68,10 +68,10 @@ Download the edition and archive for your platform from [GitHub Releases](https:
 
 | Release edition | Archive names | Contents |
 | --- | --- | --- |
-| Windows MSI Installer | `Numera-Wiz-v2.0.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI supporting custom install directory, Control Panel entry, and signed in-folder `Uninstall.exe` (no bundled FFmpeg) |
-| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v2.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]`, `bin/Numera-Wiz-cli[.exe]`, embedded Next.js static UI, logo, docs, and skills (no bundled FFmpeg) |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v2.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only |
-| Standalone Web UI | `Numera-Wiz-v2.0.0-web.zip` | Static Next.js browser edition built from `apps/studio-web` |
+| Windows MSI Installer | `Numera-Wiz-v2.1.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI supporting custom install directory, Control Panel entry, and signed in-folder `Uninstall.exe` (no bundled FFmpeg) |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v2.1.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]`, `bin/Numera-Wiz-cli[.exe]`, embedded Next.js static UI, logo, docs, and skills (no bundled FFmpeg) |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v2.1.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only |
+| Standalone Web UI | `Numera-Wiz-v2.1.0-web.zip` | Static Next.js browser edition built from `apps/studio-web` |
 
 Detailed setup, checksum checks, RSA-3072 `.sig` verification, Authenticode checks, and provenance live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
 

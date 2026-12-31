@@ -1,6 +1,6 @@
 # Future Android Architecture Plan
 
-> **Current status:** Planning boundary only. Numera Wiz `v2.0.0` ships **no Android binary, APK, or Android CI build**. Supported `v2.0.0` targets are 64-bit Windows and Linux plus the standalone Web UI bundle.
+> **Current status:** Planning boundary only. Numera Wiz `v2.1.0` ships **no Android binary, APK, or Android CI build**. Supported `v2.1.0` targets are 64-bit Windows and Linux plus the standalone Web UI bundle.
 
 ## Goal
 

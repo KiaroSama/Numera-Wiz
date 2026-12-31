@@ -1,6 +1,6 @@
 # Browser edition (embedded Web UI)
 
-Numera Wiz compiles the shared `apps/studio-web` crate into a static WebAssembly bundle served directly by the local `Numera-Wiz` executable.
+Numera Wiz compiles `apps/studio-web` into a static Next.js bundle served directly by the local `Numera-Wiz` executable.
 
 **No `ffmpeg.wasm` runs in the browser.** All probing, GPU acceleration, timeline rendering, stream cleanup, and encoding execute on the local Rust + FFmpeg `9.1` engine on your machine. The browser is strictly a paired UI client talking over loopback HTTP (`127.0.0.1`).
 
@@ -28,7 +28,7 @@ A busy port returns `PORT_IN_USE` instead of switching ports silently. Pass `--p
 
 ## Standalone web bundle
 
-`Numera-Wiz-v2.0.0-web.zip` packages the same static WASM assets compiled from `apps/studio-web`. In normal local use, `Numera-Wiz serve` serves the matching assets embedded right inside the binary (`apps/numera-wiz/src/web_assets.rs`) so UI version and backend `registry_fingerprint()` always match.
+`Numera-Wiz-v2.1.0-web.zip` packages the same static Next.js assets compiled from `apps/studio-web`. In normal local use, `Numera-Wiz serve` serves the matching assets embedded right inside the binary (`apps/numera-wiz/src/web_assets.rs`) so UI version and backend `registry_fingerprint()` always match.
 
 ## Pairing and authentication
 
@@ -36,7 +36,7 @@ The browser tab never embeds a long-lived secret on disk or in query strings:
 
 1. `Numera-Wiz serve` generates a one-use 64-character hex pairing proof bound to `http://127.0.0.1:<port>` and the selected `--access-profile`.
 2. The browser opens `http://127.0.0.1:<port>/#pair=<proof>` (fragment stays client-side, never sent in HTTP GET requests).
-3. The WASM app posts `{ "proof": "<64-hex>" }` to `POST /api/v1/pairing/exchange`.
+3. The browser app posts `{ "proof": "<64-hex>" }` to `POST /api/v1/pairing/exchange`.
 4. The owner deletes the proof atomically and returns a scoped Bearer token valid for `28,800` seconds (8 hours), plus `principal`, `root_id`, and owner `epoch`.
 
 Pairing proofs expire after `60` seconds and cannot be reused. Maximum pending proofs: `32`.

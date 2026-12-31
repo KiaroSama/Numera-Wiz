@@ -465,7 +465,7 @@ export function StudioDialogs() {
           <div className="flex items-center gap-3">
             <img src="/numera-wiz.png" alt="Numera Wiz" className="h-12 w-12 rounded-lg" />
             <div>
-              <div className="text-[16px] font-semibold">Numera Wiz 2.0.0</div>
+              <div className="text-[16px] font-semibold">Numera Wiz 2.1.0</div>
               <div className="text-[12px]" style={{ color: "var(--nw-muted)" }}>
                 Tauri v2 · Next.js 16 · wgpu 31 ({s.gpuStatus.active_backend}) · Rust core
               </div>

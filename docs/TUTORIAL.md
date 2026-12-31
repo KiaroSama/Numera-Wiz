@@ -6,16 +6,16 @@ This guide walks from installation through timeline editing, Quick Tools, stream
 
 Choose the package for your platform from [GitHub Releases](https://github.com/KiaroSama/Numera-Wiz/releases):
 
-- **Windows Installer (`.msi`):** `Numera-Wiz-v2.0.0-windows-x64.msi` or `Numera-Wiz-v2.0.0-windows-arm64.msi`. Run it to pick any custom folder (even on `D:` or `G:`). It registers in Control Panel under **Programs and Features** and places `Uninstall.exe` inside your chosen install folder.
+- **Windows Installer (`.msi`):** `Numera-Wiz-v2.1.0-windows-x64.msi` or `Numera-Wiz-v2.1.0-windows-arm64.msi`. Run it to pick any custom folder (even on `D:` or `G:`). It registers in Control Panel under **Programs and Features** and places `Uninstall.exe` inside your chosen install folder.
   - Silent custom-directory install:
     ```powershell
-    msiexec /i Numera-Wiz-v2.0.0-windows-x64.msi INSTALLFOLDER="D:\Apps\Numera Wiz" /qn
+    msiexec /i Numera-Wiz-v2.1.0-windows-x64.msi INSTALLFOLDER="D:\Apps\Numera Wiz" /qn
     ```
   - Uninstall from Control Panel, Start Menu, or run `Uninstall.exe` inside the install folder.
-- **Portable Desktop + CLI:** extract `Numera-Wiz-v2.0.0-{windows-x64,windows-arm64}.zip` or `linux-{x64,arm64}.tar.gz`. Inside `bin/`:
+- **Portable Desktop + CLI:** extract `Numera-Wiz-v2.1.0-{windows-x64,windows-arm64}.zip` or `linux-{x64,arm64}.tar.gz`. Inside `bin/`:
   - Desktop Studio GUI: `Numera Wiz.exe` (Windows) or `Numera Wiz` (Linux)
   - Headless CLI & MCP bridge: `Numera-Wiz-cli.exe` (Windows) or `Numera-Wiz-cli` (Linux)
-- **Standalone Web UI:** `Numera-Wiz-v2.0.0-web.zip` runs in any modern browser.
+- **Standalone Web UI:** `Numera-Wiz-v2.1.0-web.zip` runs in any modern browser.
 
 ## 2. Configure FFmpeg (No Forced Bundle)
 
@@ -72,7 +72,7 @@ Numera Wiz opens maximized with a unified 38 px custom title bar combining windo
 
 - **Left:** app icon, **Home**, underlined **Import** / **Edit** / **Export** mode tabs, and inline **File** through **Help** menus (opening any menu closes open dialogs so overlays never clash).
 - **Center:** active project title (`Numera Wiz – Demo Project`).
-- **Right:** quick actions, **EDITING** workspace switcher, and Windows Minimize, Maximize/Restore, and Close caption buttons. Drag empty bar space to move the window, double-click to maximize or restore, or drag any edge when restored to resize.
+- **Right:** quick actions, **EDITING** workspace switcher, and flush edge-to-edge Windows caption buttons (Minimize, live Maximize/Restore icon showing overlapping squares when maximized and a single square when restored, and Close). Drag empty bar space to move the window, double-click to maximize or restore, or drag any edge when restored to resize.
 
 ### Built-In Demo Project
 
@@ -80,10 +80,10 @@ On first launch, **Edit** opens `Numera Wiz – Demo Project` on `Ocean_Sunset.m
 
 - **Project** bin: four amber folders (`Footage` 6, `Audio` 1, `Graphics` 3, `Sequences` 2), thumbnails, search, and List/Icon/Freeform view toggles. Click any footage or graphics item to load it into **Source**.
 - **Tools** rail: 17 grouped NLE tools in 9 slots with flyout triangles (right-click a grouped slot to pick a sibling tool). Hold `Alt` with **Zoom** (`Z`) to switch between `+` and `-`.
-- **Main Edit Timeline:** `V3..V1` video tracks, `A1..A3` audio tracks, `Mix`, colored sequence markers, cross-dissolve transition box, diagonal hatch strips, `[1]` channel tags, audio waveforms, and a live `Aud` dB/LUFS peak meter.
+- **Main Edit Timeline:** `V3..V1` video tracks, `A1..A3` audio tracks, `Mix`, colored sequence markers, cross-dissolve transition box, diagonal hatch strips, `[1]` channel tags, filled audio waveforms, a 2 px render bar, **Audio Clip Mixer** tab, and a live **Audio Meters** dB/LUFS peak meter.
 - **Export real demo media:** open **File -> Save Demo Media Files (.mp4)…** to render the demo scenes and audio bed to real MP4 and WAV files via FFmpeg inside `<cache_dir>/demo-media/`.
 
-Drag any gutter between panels (`Source`, `Program`, `Properties`, `Project`, `Tools`, `Timeline`, `Aud`) to resize panes independently. Switch presets (`Editing`, `Assembly`, `Color`, `Effects`, `Audio`, `Captions and Graphics`, `Learning`, `Review`, `All Panels`) from **Window** or the title bar switcher.
+Drag any gutter between panels (`Source`, `Program`, `Properties`, `Project`, `Tools`, `Timeline`, `Audio Meters`) to resize panes independently. Switch presets (`Editing`, `Assembly`, `Color`, `Effects`, `Audio`, `Captions and Graphics`, `Learning`, `Review`, `All Panels`) from **Window** or the title bar switcher.
 
 ## 6. Guides, Rulers, Crop Overlay & Timeline
 
@@ -148,7 +148,7 @@ Numera-Wiz-cli gpu configure --mode max-throughput --zero-copy true
 Numera-Wiz-cli gpu benchmark --codec h264 --frames 60
 ```
 
-In **Export**, toggle hardware decode, zero-copy VRAM, filters, and encode; the live FFmpeg command preview updates immediately and includes a one-click **Copy** button.
+In **Export**, toggle hardware decode, zero-copy VRAM, filters, and encode; the live FFmpeg 9.1 command preview updates immediately using validated backend options (`interp_algo`, `procamp`, Vulkan/D3D11/QSV/CUDA filter routing) and includes a one-click **Copy** button.
 
 ## 10. MCP Integration for AI Agents
 

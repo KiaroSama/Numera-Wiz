@@ -12,9 +12,9 @@ Numera Wiz exposes media inspection, FFmWiz F01-F15 workflows, MuxCls stream cle
 
 Numera Wiz ships three synchronized deliverables built from one Pure Rust workspace:
 
-1. **Main binary — `Numera Wiz` (`Numera Wiz.exe` on Windows):** Desktop Studio GUI (`Tauri v2 + Next.js 16), embedded offline embedded Web UI UI (`"Numera Wiz" serve`), full CLI, and MCP bridge (`stdio` and loopback Streamable HTTP on port `1578`).
+1. **Main binary — `Numera Wiz` (`Numera Wiz.exe` on Windows):** Desktop Studio GUI (`Tauri v2 + Next.js 16), embedded offline Web UI (`"Numera Wiz" serve`), full CLI, and MCP bridge (`stdio` and loopback Streamable HTTP on port `1578`).
 2. **Dedicated agent CLI binary — `Numera-Wiz-cli` (`Numera-Wiz-cli.exe` on Windows):** Headless CLI and MCP bridge only. It never opens a GUI window and prints help text when invoked without a subcommand. Checked-in MCP configs and plugin templates launch `Numera-Wiz-cli` by default.
-3. **Standalone embedded Web UI bundle (`Numera-Wiz-v2.0.0-web.zip`):** Browser edition compiled from the exact same `apps/studio-web` crate and paired with the local owner API.
+3. **Standalone embedded Web UI bundle (`Numera-Wiz-v2.1.0-web.zip`):** Browser edition compiled from the exact same `apps/studio-web` project and paired with the local owner API.
 
 ### Permanent parity rule
 
@@ -31,5 +31,5 @@ No surface may add private logic, bypass the owner service, or invent commands a
 
 - Human users and agents operate on the same command contracts, plan hashes, replay scopes, and `redb` job store.
 - Agents can invoke `Numera-Wiz-cli` directly from a shell or configure it as an MCP `stdio` server without pulling in display initialization.
-- Portable release archives ship both `bin/Numera Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`; standalone CLI archives ship only `Numera-Wiz-cli[.exe]`; the web archive ships the static WASM bundle.
+- Portable release archives ship both `bin/Numera Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`; standalone CLI archives ship only `Numera-Wiz-cli[.exe]`; the web archive ships the static Next.js bundle.
 - Every pull request that changes behavior must update the shared registry, all four surfaces, and `parity_tests.rs` together.

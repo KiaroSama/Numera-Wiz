@@ -1,5 +1,5 @@
 //! Native `wgpu 31` (`DX12` + `Vulkan`) GPU presentation, live 6-section WGSL color grading,
-//! BT.709 scopes, and demo scene generation for Numera Wiz v2.0.0.
+//! BT.709 scopes, and demo scene generation for Numera Wiz v2.1.0.
 
 pub mod color_grade;
 pub mod demo_scene;

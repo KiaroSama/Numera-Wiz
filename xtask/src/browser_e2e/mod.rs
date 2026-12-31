@@ -1,5 +1,5 @@
 //! Pure-Rust headless Chrome CDP E2E verifier for Numera Wiz embedded Web UI.
-//! Replaces legacy `ci/browser_e2e.py`.
+//! Launches the local server, verifies pairing and canvas rendering, and checks PNG output.
 
 mod cdp;
 mod png_check;

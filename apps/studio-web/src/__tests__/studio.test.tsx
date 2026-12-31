@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { StudioApp } from "@/components/StudioApp";
 
-describe("StudioApp v2.0.0", () => {
+describe("StudioApp v2.1.0", () => {
   it("mounts the program canvas, hidden boot-status, and unclipped Audio Meters header", () => {
     render(<StudioApp />);
     const canvas = document.getElementById("canvas");
