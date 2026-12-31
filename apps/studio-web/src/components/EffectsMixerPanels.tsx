@@ -1,10 +1,19 @@
 "use client";
 
-import React from "react";
+import React, { Suspense, lazy } from "react";
+import { Menu } from "lucide-react";
 import { useStudio } from "@/lib/store";
 import type { TimelineTrack } from "@/lib/types";
-import { ColorGradingPanel } from "./ColorScopesPanels";
-import { CaptionsTextPanel, EssentialGraphicsPanel } from "./GraphicsTextPanels";
+
+const ColorGradingPanel = lazy(() =>
+  import("./ColorScopesPanels").then((m) => ({ default: m.ColorGradingPanel })),
+);
+const CaptionsTextPanel = lazy(() =>
+  import("./GraphicsTextPanels").then((m) => ({ default: m.CaptionsTextPanel })),
+);
+const EssentialGraphicsPanel = lazy(() =>
+  import("./GraphicsTextPanels").then((m) => ({ default: m.EssentialGraphicsPanel })),
+);
 
 export function LeftTopInspector() {
   const s = useStudio();
@@ -17,8 +26,8 @@ export function LeftTopInspector() {
 
   return (
     <section
-      aria-label="Source and controls panel"
-      className="flex min-h-0 min-w-0 flex-1 flex-col border-r"
+      aria-label="Source panel"
+      className="flex min-h-0 min-w-0 flex-1 flex-col border"
       style={{
         backgroundColor: "var(--nw-surface-1)",
         borderColor: "var(--nw-border)",
@@ -27,9 +36,14 @@ export function LeftTopInspector() {
       <div
         role="tablist"
         aria-label="Source panel tabs"
-        className="flex h-[28px] shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1"
+        className="flex h-[28px] shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1.5"
         style={{ borderColor: "var(--nw-border)" }}
       >
+        <Menu
+          className="mr-1 h-3.5 w-3.5 shrink-0"
+          style={{ color: "var(--nw-muted)" }}
+          aria-hidden="true"
+        />
         {[
           { id: "source", label: "Source" },
           { id: "effect_controls", label: "Effect Controls" },
@@ -243,7 +257,7 @@ export function RightTopInspector() {
   return (
     <section
       aria-label="Inspector panel"
-      className="flex min-h-0 w-full flex-col border-l"
+      className="flex min-h-0 w-full flex-col border"
       style={{
         backgroundColor: "var(--nw-surface-1)",
         borderColor: "var(--nw-border)",
@@ -252,9 +266,14 @@ export function RightTopInspector() {
       <div
         role="tablist"
         aria-label="Inspector tabs"
-        className="flex h-[28px] shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1"
+        className="flex h-[28px] shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1.5"
         style={{ borderColor: "var(--nw-border)" }}
       >
+        <Menu
+          className="mr-1 h-3.5 w-3.5 shrink-0"
+          style={{ color: "var(--nw-muted)" }}
+          aria-hidden="true"
+        />
         {[
           { id: "properties", label: "Properties" },
           { id: "color", label: "Color" },
@@ -326,9 +345,11 @@ export function RightTopInspector() {
           </div>
         )}
 
-        {s.rightTopTab === "color" && <ColorGradingPanel />}
-        {s.rightTopTab === "graphics" && <EssentialGraphicsPanel />}
-        {s.rightTopTab === "text" && <CaptionsTextPanel />}
+        <Suspense fallback={null}>
+          {s.rightTopTab === "color" && <ColorGradingPanel />}
+          {s.rightTopTab === "graphics" && <EssentialGraphicsPanel />}
+          {s.rightTopTab === "text" && <CaptionsTextPanel />}
+        </Suspense>
       </div>
     </section>
   );

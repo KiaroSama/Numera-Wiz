@@ -1,8 +1,8 @@
 //! Validate the direct component and device-wide observations within their own scopes.
 
 use super::{
-    FAIL, NOT_RUN, PASS, digest, fields, known_status, list, mirror_frames, policy, sha256, size,
-    stream, text,
+    FAIL, NOT_RUN, STATUS_PASSED, digest, fields, known_status, list, mirror_frames, policy,
+    sha256, size, stream, text,
 };
 use anyhow::{Context, Result, ensure};
 use nw_domain::avc_export::H264Profile;
@@ -162,9 +162,9 @@ fn memory(row: &Value, cancellation: &Value, fixture: &Value, report: &Value) ->
     let after = sample_bytes(row, "device_after_bytes", capacity)?;
     let at_overlap = sample_bytes(row, "overlap_device_used_bytes", capacity)?;
     let complete = before.is_some() && after.is_some() && at_overlap.is_some();
-    let status = known_status(row, &[PASS, NOT_RUN])?;
+    let status = known_status(row, &[STATUS_PASSED, NOT_RUN])?;
     ensure!(
-        (status == PASS) == complete && row["reason"].is_null() == complete,
+        (status == STATUS_PASSED) == complete && row["reason"].is_null() == complete,
         "An incomplete device-wide sample was reported as a pass"
     );
     if !complete {
@@ -235,12 +235,12 @@ pub(super) fn validate(
         overlap["id"] == policy::COMPONENT_OVERLAP && usage["id"] == policy::COMPONENT_MEMORY,
         "Missing source-owned component extension case IDs"
     );
-    let overlap_status = known_status(overlap, &[PASS, FAIL, NOT_RUN])?;
+    let overlap_status = known_status(overlap, &[STATUS_PASSED, FAIL, NOT_RUN])?;
     ensure!(
-        (profile["status"] == PASS) == (overlap_status != NOT_RUN),
+        (profile["status"] == STATUS_PASSED) == (overlap_status != NOT_RUN),
         "The overlap status does not follow the observed component prerequisite"
     );
-    if overlap_status == PASS {
+    if overlap_status == STATUS_PASSED {
         component(overlap, fixture, report)?;
         memory(usage, &overlap["cancellation"], fixture, report)?;
     } else {
@@ -319,7 +319,7 @@ pub(super) fn self_check() -> Result<()> {
     let mut usage =
         json!({"id":policy::COMPONENT_MEMORY,"status":NOT_RUN,"reason":"prerequisite failed"});
     validate(&overlap, &usage, &denied, &Value::Null, &Value::Null)?;
-    usage["status"] = json!(PASS);
+    usage["status"] = json!(STATUS_PASSED);
     ensure!(
         validate(&overlap, &usage, &denied, &Value::Null, &Value::Null).is_err(),
         "An unobserved device sample was accepted as passed"

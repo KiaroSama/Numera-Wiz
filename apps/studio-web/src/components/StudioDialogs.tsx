@@ -1,12 +1,15 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, lazy, useMemo, useState } from "react";
 import { Copy, ExternalLink, X } from "lucide-react";
 import { openExternalUrl, windowAction } from "@/lib/ipc";
 import { DONATE_WALLETS } from "@/lib/presets";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import { useStudio } from "@/lib/store";
-import { PreferencesModal } from "./PreferencesModal";
+
+const PreferencesModal = lazy(() =>
+  import("./PreferencesModal").then((m) => ({ default: m.PreferencesModal })),
+);
 
 const REPO_URL = "https://github.com/KiaroSama/Numera-Wiz";
 
@@ -135,7 +138,11 @@ export function StudioDialogs() {
     return null;
   }
   if (s.dialog === "preferences") {
-    return <PreferencesModal />;
+    return (
+      <Suspense fallback={null}>
+        <PreferencesModal />
+      </Suspense>
+    );
   }
 
   if (s.dialog === "donate") {
@@ -252,7 +259,7 @@ export function StudioDialogs() {
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command…"
+            placeholder="Search commands (e.g. Export)"
             className="h-8 w-full rounded border px-2.5 text-[13px] outline-none"
             style={{
               backgroundColor: "var(--nw-canvas)",
@@ -307,7 +314,7 @@ export function StudioDialogs() {
               }}
               className="cursor-pointer rounded border border-red-500/60 px-3 py-1.5 text-red-400 hover:bg-red-500/10"
             >
-              Discard and Close
+              Discard and close
             </button>
             <button
               type="button"
@@ -319,7 +326,7 @@ export function StudioDialogs() {
               className="cursor-pointer rounded px-3 py-1.5 text-white"
               style={{ backgroundColor: "var(--nw-accent)" }}
             >
-              Save and Close
+              Save and close
             </button>
           </div>
         </div>

@@ -133,6 +133,13 @@ pub fn save_preferences(
 }
 
 #[tauri::command]
+pub fn is_window_maximized(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|win| win.is_maximized().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 pub fn window_action(app: AppHandle, action: String) -> Result<(), String> {
     let Some(win) = app.get_webview_window("main") else {
         return Err("main window missing".into());

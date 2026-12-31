@@ -153,6 +153,10 @@ export async function windowAction(
   await tauriInvoke("window_action", { action });
 }
 
+export async function isWindowMaximized(): Promise<boolean | null> {
+  return await tauriInvoke<boolean>("is_window_maximized");
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   const handled = await tauriInvoke<boolean>("open_external_url", { url });
   if (handled === null) {

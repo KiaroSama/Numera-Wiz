@@ -25,6 +25,7 @@ pub struct GpuHostInner {
     pub grade: ColorGrade,
     pub display_mode: DisplayMode,
     pub last_scene: Option<(nw_gpu::DemoScene, i32)>,
+    pub rgba_scratch: Vec<u8>,
 }
 
 impl Default for GpuHostInner {
@@ -67,6 +68,7 @@ impl Default for GpuHostInner {
             grade: ColorGrade::default(),
             display_mode: DisplayMode::Composite,
             last_scene: None,
+            rgba_scratch: Vec::new(),
         }
     }
 }
@@ -219,14 +221,19 @@ impl GpuHostState {
     pub fn set_preview_frame(&self, scene: nw_gpu::DemoScene, time_sec: f32) {
         let frame_idx = (time_sec * 24.0).round() as i32;
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.last_scene == Some((scene, frame_idx)) {
+        if guard.last_scene == Some((scene, frame_idx)) || guard.surface.is_none() {
             return;
         }
-        let Some(surf) = guard.surface.as_mut() else {
-            return;
-        };
-        let rgba = nw_gpu::render_demo_rgba(scene, 640, 360, time_sec);
-        surf.upload_rgba(&rgba, 640, 360);
-        guard.last_scene = Some((scene, frame_idx));
+        let GpuHostInner {
+            surface,
+            rgba_scratch,
+            last_scene,
+            ..
+        } = &mut *guard;
+        if let Some(surf) = surface.as_mut() {
+            nw_gpu::render_demo_rgba_into(scene, 640, 360, time_sec, rgba_scratch);
+            surf.upload_rgba(rgba_scratch, 640, 360);
+            *last_scene = Some((scene, frame_idx));
+        }
     }
 }

@@ -62,7 +62,7 @@ export function ImportWorkbench() {
             className="rounded-lg border p-5"
             style={{ backgroundColor: "var(--nw-surface-1)", borderColor: "var(--nw-border)" }}
           >
-            <h1 className="mb-1 text-[18px] font-semibold">Import & Media Workbench</h1>
+            <h1 className="mb-1 text-[18px] font-semibold">Import &amp; media workbench</h1>
             <p className="mb-4 text-[13px]" style={{ color: "var(--nw-muted)" }}>
               Bring in footage, probe hardware encoders, or run direct FFmpeg 9.1 utilities without
               leaving Numera Wiz.
@@ -108,7 +108,7 @@ export function ImportWorkbench() {
               style={{ backgroundColor: "var(--nw-surface-1)", borderColor: "var(--nw-border)" }}
             >
               <div className="flex items-center justify-between">
-                <h2 className="text-[15px] font-semibold">GPU Surface & Encoder Probe</h2>
+                <h2 className="text-[15px] font-semibold">GPU surface &amp; encoder probe</h2>
                 <button
                   type="button"
                   onClick={() => {
@@ -143,7 +143,7 @@ export function ImportWorkbench() {
             style={{ backgroundColor: "var(--nw-surface-1)", borderColor: "var(--nw-border)" }}
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-semibold">External FFmpeg Configuration</h2>
+              <h2 className="text-[15px] font-semibold">External FFmpeg configuration</h2>
               <span
                 className="rounded px-2 py-0.5 font-mono text-[11px]"
                 style={{

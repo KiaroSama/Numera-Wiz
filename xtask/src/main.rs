@@ -1,5 +1,8 @@
 //! Repository automation. Ordinary validation is executed by hosted CI.
 use anyhow::{Context, Result, bail, ensure};
+mod browser_e2e;
+#[cfg(windows)]
+mod build_windows_msi;
 mod ci_host;
 mod desktop_cpu_observation;
 mod hosted_fixture_receipts;
@@ -57,6 +60,9 @@ fn run() -> Result<()> {
         "collect-hosted-fixture-receipts" => hosted_fixture_receipts::collect(root),
         "build-fixture-profile" => build_fixture_profile(root),
         "build-web" => web::build(root),
+        "browser-e2e" => browser_e2e::run(root, std::env::args().skip(2).collect()),
+        #[cfg(windows)]
+        "build-windows-msi" => build_windows_msi::run(root, std::env::args().skip(2).collect()),
         "package-development" => package::development(root),
         "record-ci-evidence" => package::evidence(root),
         "prepare-project-compatibility" => project_compatibility::prepare(root),

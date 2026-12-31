@@ -61,11 +61,15 @@ pub async fn run(client: NativeClient) -> Result<()> {
             commands::studio_command,
             commands::save_preferences,
             commands::window_action,
+            commands::is_window_maximized,
             commands::open_external_url,
             commands::list_registry_commands,
         ])
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = win.set_icon(icon.clone());
+                }
                 window_chrome::apply_startup_window_state(&win, headless_qa);
                 #[cfg(windows)]
                 {
@@ -73,7 +77,9 @@ pub async fn run(client: NativeClient) -> Result<()> {
                     if let Ok(handle) = win.window_handle()
                         && let RawWindowHandle::Win32(win32) = handle.as_raw()
                     {
-                        gpu_for_setup.attach_to_parent_hwnd(win32.hwnd.get());
+                        let hwnd = win32.hwnd.get();
+                        nw_platform::windows_titlebar::apply_window_taskbar_icon(hwnd);
+                        gpu_for_setup.attach_to_parent_hwnd(hwnd);
                     }
                 }
             }

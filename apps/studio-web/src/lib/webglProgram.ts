@@ -77,32 +77,37 @@ vec3 renderScene(vec2 uv) {
   if (v < 0.56) {
     float k = v / 0.56;
     vec3 sky = vec3(
-      0.14 + 0.72 * pow(max(k, 0.0), 2.2),
-      0.08 + 0.36 * pow(max(k, 0.0), 2.8),
-      0.28 + 0.12 * (1.0 - k) - 0.1 * k
+      0.16 + 0.78 * pow(max(k, 0.0), 2.1),
+      0.09 + 0.42 * pow(max(k, 0.0), 2.6),
+      0.30 + 0.14 * (1.0 - k) - 0.12 * k
     );
+    float cloud = sin(u * 11.0 + v * 16.0 + uTime * 0.04) * cos(u * 23.0 - v * 9.0);
+    float cloudMask = smoothstep(0.28, 0.85, k) * smoothstep(0.98, 0.78, k) * smoothstep(0.1, 0.75, cloud);
+    sky += vec3(0.14, 0.08, 0.04) * cloudMask;
     float dx = (u - 0.5) * 1.78;
-    float dy = v - 0.475;
+    float dy = v - 0.465;
     float d2 = dx * dx + dy * dy;
-    if (d2 < 0.006084) {
-      return vec3(1.0, 0.94, 0.80);
+    if (d2 < 0.0056) {
+      return vec3(1.0, 0.96, 0.86);
     }
-    if (d2 < 0.06925) {
-      float glow = pow(max(0.0, 1.0 - sqrt(d2) * 3.8), 2.4);
-      sky += vec3(glow * 0.45, glow * 0.38, glow * 0.18);
+    if (d2 < 0.085) {
+      float glow = pow(max(0.0, 1.0 - sqrt(d2) * 3.45), 2.2);
+      sky += vec3(glow * 0.52, glow * 0.42, glow * 0.22);
     }
     return sky;
   }
   float k = (v - 0.56) / 0.44;
-  float wave = (sin(v * 90.0 - uTime * 2.0) * 0.5 + 0.5) * (0.35 + k * 0.65);
+  float rippleA = sin(v * 115.0 - uTime * 1.8) * 0.5 + 0.5;
+  float rippleB = cos(u * 52.0 + v * 210.0 + uTime * 1.1) * 0.5 + 0.5;
+  float wave = (rippleA * 0.65 + rippleB * 0.35) * (0.30 + k * 0.70);
   vec3 water = vec3(
-    0.28 * (1.0 - k) + 0.06 * k,
-    0.14 * (1.0 - k) + 0.05 * k,
-    0.22 * (1.0 - k) + 0.16 * k
+    0.26 * (1.0 - k) + 0.05 * k,
+    0.13 * (1.0 - k) + 0.04 * k,
+    0.22 * (1.0 - k) + 0.17 * k
   );
-  float rx = (u - 0.5) / (0.025 + k * 0.12);
-  float refl = exp(-(rx * rx)) * (0.4 + 0.6 * wave);
-  return water + vec3(refl * 0.78, refl * 0.48, refl * 0.28);
+  float rx = (u - 0.5) / (0.022 + k * 0.11);
+  float refl = exp(-(rx * rx)) * (0.35 + 0.75 * wave);
+  return water + vec3(refl * 0.88, refl * 0.56, refl * 0.32);
 }
 
 void main() {

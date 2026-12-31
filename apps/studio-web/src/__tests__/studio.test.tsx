@@ -19,26 +19,32 @@ describe("StudioApp v2.0.0", () => {
     expect(window.location.href).not.toContain("#pair=");
   });
 
-  it("names newly created text layers sequentially as Text 1 (closes V170-UI-LAYER-ID-001)", () => {
+  it("names newly created text layers sequentially as Text 1 (closes V170-UI-LAYER-ID-001)", async () => {
     render(<StudioApp />);
     fireEvent.click(screen.getByRole("tab", { name: "Graphics" }));
-    fireEvent.click(screen.getByRole("button", { name: /^text$/i }));
-    expect(screen.getByRole("button", { name: "Text 1" })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /^text$/i }, { timeout: 5000 }));
+    expect(
+      await screen.findByRole("button", { name: "Text 1" }, { timeout: 5000 }),
+    ).toBeInTheDocument();
   });
 
-  it("renders centered Export form capped at max-w-[760px] (closes V170-UI-EXPORT-001)", () => {
+  it("renders centered Export form capped at max-w-[760px] (closes V170-UI-EXPORT-001)", async () => {
     render(<StudioApp />);
     fireEvent.click(screen.getByRole("button", { name: "Export" }));
-    expect(screen.getByRole("heading", { name: "Media File Export" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Media File Export" }, { timeout: 5000 }),
+    ).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Export" }).length).toBeGreaterThanOrEqual(2);
   });
 
-  it("shows exact donation text and copy buttons in Donate modal", () => {
+  it("shows exact donation text and copy buttons in Donate modal", async () => {
     render(<StudioApp />);
     fireEvent.click(screen.getByRole("menuitem", { name: "Help" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Donate/i }));
     expect(
-      screen.getByText("If this project helps you, donations are appreciated."),
+      await screen.findByText("If this project helps you, donations are appreciated.", undefined, {
+        timeout: 5000,
+      }),
     ).toBeInTheDocument();
   });
 });

@@ -7,9 +7,10 @@ mod imp {
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_BOTTOM,
-            RegisterClassW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-            WM_NCHITTEST, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOP,
+            RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_NCHITTEST, WNDCLASSW, WS_CHILD,
+            WS_CLIPSIBLINGS, WS_VISIBLE,
         },
     };
 
@@ -102,7 +103,7 @@ mod imp {
             }
             SetWindowPos(
                 hwnd,
-                HWND_BOTTOM,
+                HWND_TOP,
                 0,
                 0,
                 0,
@@ -117,25 +118,31 @@ mod imp {
         if child_hwnd == 0 {
             return;
         }
-        let (tx, ty, tw, th) = if w >= 2 && h >= 2 {
-            (x, y, w, h)
-        } else {
-            (0, 0, 1, 1)
-        };
+        if w < 2 || h < 2 {
+            #[expect(
+                unsafe_code,
+                reason = "Hide our own DX12 child HWND when occluded by menus, modals, or non-Program views."
+            )]
+            unsafe {
+                ShowWindow(child_hwnd as HWND, SW_HIDE);
+            }
+            return;
+        }
         #[expect(
             unsafe_code,
-            reason = "Reposition our own child HWND beneath WebView2 without stealing focus."
+            reason = "Position our own DX12 child HWND at HWND_TOP for unoccluded swapchain presentation without stealing focus."
         )]
         unsafe {
             SetWindowPos(
                 child_hwnd as HWND,
-                HWND_BOTTOM,
-                tx,
-                ty,
-                tw,
-                th,
+                HWND_TOP,
+                x,
+                y,
+                w,
+                h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            ShowWindow(child_hwnd as HWND, SW_SHOWNOACTIVATE);
         }
     }
 

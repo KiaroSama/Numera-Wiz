@@ -4,7 +4,7 @@ members = ["crates/nw-domain", "crates/nw-platform", "crates/nw-engine", "crates
 default-members = ["apps/numera-wiz", "xtask"]
 
 [workspace.package]
-version = "2.0.1"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.101.0"
 license = "GPL-3.0-or-later"

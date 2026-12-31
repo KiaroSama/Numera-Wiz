@@ -1,13 +1,25 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Folder, Search } from "lucide-react";
+import {
+  ArrowUp,
+  ArrowUpDown,
+  Filter,
+  Folder,
+  FolderPlus,
+  LayoutGrid,
+  List,
+  Menu,
+  Move,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { formatTimecode } from "@/lib/presets";
 import { useStudio } from "@/lib/store";
 
 const TABS = [
   { id: "project", label: "Project" },
-  { id: "media", label: "Media" },
+  { id: "media", label: "Media Browser" },
   { id: "libraries", label: "Libraries" },
   { id: "info", label: "Info" },
   { id: "effects", label: "Effects" },
@@ -41,6 +53,8 @@ export function ProjectPanel() {
   const s = useStudio();
   const [query, setQuery] = useState("");
   const [selectedBin, setSelectedBin] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"list" | "icon" | "freeform">("icon");
+  const [iconScale, setIconScale] = useState(40);
 
   const filteredBins = useMemo(
     () => BINS.filter((b) => b.name.toLowerCase().includes(query.toLowerCase())),
@@ -51,10 +65,12 @@ export function ProjectPanel() {
     [query],
   );
 
+  const totalItems = BINS.reduce((acc, b) => acc + Number.parseInt(b.count, 10), 0);
+
   return (
     <section
       aria-label="Project panel"
-      className="flex min-h-0 w-full flex-col border-r"
+      className="flex min-h-0 w-full flex-col border"
       style={{
         backgroundColor: "var(--nw-surface-1)",
         borderColor: "var(--nw-border)",
@@ -63,9 +79,14 @@ export function ProjectPanel() {
       <div
         role="tablist"
         aria-label="Project panel tabs"
-        className="flex h-[28px] shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1"
+        className="flex h-[28px] shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1.5"
         style={{ borderColor: "var(--nw-border)" }}
       >
+        <Menu
+          className="mr-1 h-3.5 w-3.5 shrink-0"
+          style={{ color: "var(--nw-muted)" }}
+          aria-hidden="true"
+        />
         {TABS.map((t) => {
           const active = s.leftBotTab === t.id;
           return (
@@ -87,66 +108,70 @@ export function ProjectPanel() {
         })}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2 text-[12px]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 py-2 text-[12px]">
         {(s.leftBotTab === "project" || s.leftBotTab === "effects") && (
           <>
-            <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="mb-1.5 flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                aria-label="Parent bin"
+                onClick={() => setSelectedBin(null)}
+                className="flex h-4 w-4 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+                style={{ color: "var(--nw-muted)" }}
+              >
+                <ArrowUp className="h-3 w-3" />
+              </button>
               <span className="truncate font-medium" style={{ color: "var(--nw-text)" }}>
                 {s.projectTitle}.nwproj{selectedBin ? ` / ${selectedBin}` : ""}
               </span>
-              {selectedBin ? (
-                <button
-                  type="button"
-                  onClick={() => setSelectedBin(null)}
-                  className="shrink-0 cursor-pointer text-[11px] hover:underline"
-                  style={{ color: "var(--nw-accent)" }}
-                >
-                  Up
-                </button>
-              ) : null}
             </div>
 
-            <div className="relative mb-2">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2"
-                style={{ color: "var(--nw-muted)" }}
-              />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={s.leftBotTab === "effects" ? "Search effects…" : "Search project…"}
-                className="h-7 w-full rounded border pr-2 pl-7 text-[12px] outline-none"
-                style={{
-                  backgroundColor: "var(--nw-surface-2)",
-                  borderColor: "var(--nw-border)",
-                  color: "var(--nw-text)",
-                }}
-              />
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  aria-label={s.leftBotTab === "effects" ? "Search effects" : "Search project"}
+                  placeholder="Search"
+                  className="h-6 w-[180px] rounded-full border px-2.5 text-[11px] outline-none"
+                  style={{
+                    backgroundColor: "var(--nw-surface-2)",
+                    borderColor: "var(--nw-border)",
+                    color: "var(--nw-text)",
+                  }}
+                />
+                <Search
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--nw-muted)" }}
+                  aria-hidden="true"
+                />
+              </div>
+              <span className="shrink-0 text-[11px]" style={{ color: "var(--nw-muted)" }}>
+                {totalItems} items
+              </span>
             </div>
           </>
         )}
 
         {s.leftBotTab === "project" && (
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-4 gap-3 pt-1">
             {filteredBins.map((bin) => (
               <button
                 key={bin.name}
                 type="button"
                 onClick={() => setSelectedBin(bin.name)}
-                className="flex cursor-pointer flex-col items-center gap-1 rounded border p-2.5 transition-colors hover:bg-[var(--nw-hover)]"
-                style={{
-                  backgroundColor: "var(--nw-surface-2)",
-                  borderColor: "var(--nw-border)",
-                }}
+                className="flex cursor-pointer flex-col items-center gap-1.5 rounded px-1 py-2 transition-colors hover:bg-[var(--nw-hover)]"
               >
-                <Folder className="h-7 w-7 text-amber-500" />
-                <span className="font-medium" style={{ color: "var(--nw-text)" }}>
-                  {bin.name}
-                </span>
-                <span className="text-[10px]" style={{ color: "var(--nw-muted)" }}>
-                  {bin.count}
-                </span>
+                <Folder className="h-9 w-9 text-[#d98a2b]" strokeWidth={1.6} aria-hidden="true" />
+                <div className="flex items-baseline gap-1.5 text-[11px] leading-none">
+                  <span className="font-medium" style={{ color: "var(--nw-text)" }}>
+                    {bin.name}
+                  </span>
+                  <span className="text-[10px]" style={{ color: "var(--nw-muted)" }}>
+                    {bin.count}
+                  </span>
+                </div>
               </button>
             ))}
           </div>
@@ -155,7 +180,7 @@ export function ProjectPanel() {
         {s.leftBotTab === "media" && (
           <div className="space-y-1.5" style={{ color: "var(--nw-muted)" }}>
             <p className="font-medium" style={{ color: "var(--nw-text)" }}>
-              Media Browser
+              Media browser
             </p>
             <p>Browse local drives or open Import to inspect FFmpeg 9.1 formats.</p>
             <button
@@ -164,7 +189,7 @@ export function ProjectPanel() {
               className="mt-1 cursor-pointer rounded px-2.5 py-1 text-[12px] text-white"
               style={{ backgroundColor: "var(--nw-accent)" }}
             >
-              Open Import Workbench
+              Open import workbench
             </button>
           </div>
         )}
@@ -186,7 +211,7 @@ export function ProjectPanel() {
               <dd>{s.clips.length}</dd>
             </div>
             <div className="flex justify-between">
-              <dt style={{ color: "var(--nw-muted)" }}>GPU Surface</dt>
+              <dt style={{ color: "var(--nw-muted)" }}>GPU surface</dt>
               <dd>{s.gpuStatus.active_backend}</dd>
             </div>
             <div className="flex justify-between">
@@ -277,6 +302,87 @@ export function ProjectPanel() {
             ))}
           </ul>
         )}
+      </div>
+
+      {/* Bottom project toolbar matching reference */}
+      <div
+        className="flex h-[26px] shrink-0 items-center justify-between border-t px-2"
+        style={{ borderColor: "var(--nw-border)", color: "var(--nw-muted)" }}
+      >
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="List view"
+            aria-pressed={viewMode === "list"}
+            onClick={() => setViewMode("list")}
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+            style={{ color: viewMode === "list" ? "var(--nw-text)" : "var(--nw-muted)" }}
+          >
+            <List className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="Icon view"
+            aria-pressed={viewMode === "icon"}
+            onClick={() => setViewMode("icon")}
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+            style={{
+              backgroundColor: viewMode === "icon" ? "rgba(47,107,223,0.28)" : "transparent",
+              color: viewMode === "icon" ? "#ffffff" : "var(--nw-muted)",
+            }}
+          >
+            <LayoutGrid className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="Freeform view"
+            aria-pressed={viewMode === "freeform"}
+            onClick={() => setViewMode("freeform")}
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+            style={{ color: viewMode === "freeform" ? "var(--nw-text)" : "var(--nw-muted)" }}
+          >
+            <Move className="h-3 w-3" />
+          </button>
+          <input
+            type="range"
+            aria-label="Thumbnail zoom"
+            min={20}
+            max={100}
+            value={iconScale}
+            onChange={(e) => setIconScale(Number(e.target.value))}
+            className="nw-zoom-thumb ml-1.5 w-16 cursor-pointer"
+          />
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Sort items"
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <ArrowUpDown className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="Filter items"
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <Filter className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="New bin"
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <FolderPlus className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            aria-label="Delete item"
+            className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
       </div>
     </section>
   );

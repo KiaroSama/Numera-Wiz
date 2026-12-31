@@ -11,7 +11,7 @@ pub mod scopes;
 mod tests;
 
 pub use color_grade::{ColorGrade, DisplayMode, GradeUniform};
-pub use demo_scene::{DemoScene, render_demo_rgba};
+pub use demo_scene::{DemoScene, render_demo_rgba, render_demo_rgba_into};
 pub use mailbox::{NativePictureFrame, NativePictureMailbox, RepaintContext};
 #[cfg(feature = "surface")]
 pub use renderer::WgpuProgramSurface;

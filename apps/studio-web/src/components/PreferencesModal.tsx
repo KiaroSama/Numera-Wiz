@@ -34,7 +34,7 @@ export function PreferencesModal() {
           <h2 className="text-[15px] font-semibold">Preferences</h2>
           <button
             type="button"
-            aria-label="Close Preferences"
+            aria-label="Close preferences"
             onClick={() => s.setDialog(null)}
             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >

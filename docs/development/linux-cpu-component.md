@@ -58,8 +58,8 @@ GitHub Actions run 44397749268. Their current GitHub retention ends on
 February 16, 2027 at 21:05 UTC. Before expiry, an authenticated repository owner
 can export the original immutable ZIPs to a new private directory.
 
-```bash
-bash ci/qualification/frozen-snapshot-mirror.bash export components/linux-toolchain-package-lock.json /path/to/new/private-snapshot-backup
+```text
+gh run download 44397749268 --dir /path/to/new/private-snapshot-backup
 ```
 
 Preserve both resulting ZIPs with their names and bytes intact in durable

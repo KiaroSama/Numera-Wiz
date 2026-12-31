@@ -256,7 +256,9 @@ mod tests {
         running.finish(Ok(())).unwrap();
         assert_eq!(budget.status(), (2, 1, usize::from(mark)));
         let stop = std::time::Instant::now() + Duration::from_secs(4);
-        while budget.status().1 != 2 && std::time::Instant::now() < stop {
+        while (budget.status().1 != 2 || session_registry_status().admitted() != 0)
+            && std::time::Instant::now() < stop
+        {
             reconcile_finished_sessions().unwrap();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

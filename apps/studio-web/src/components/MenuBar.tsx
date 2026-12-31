@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { LABEL_COLORS } from "@/lib/presets";
+import { setViewportRect } from "@/lib/ipc";
 import { useStudio } from "@/lib/store";
 
 interface MenuItemDef {
@@ -26,6 +27,18 @@ export function MenuBar() {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openSub, setOpenSub] = useState<string | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
+
+  // Hide the native HWND_TOP DX12 child while any dropdown menu is open so menus stay visible.
+  useEffect(() => {
+    if (!s.gpuStatus.active) {
+      return;
+    }
+    if (openMenu !== null) {
+      void setViewportRect(0, 0, 0, 0);
+    } else {
+      window.dispatchEvent(new Event("resize"));
+    }
+  }, [openMenu, s.gpuStatus.active]);
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {

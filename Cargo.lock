@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "numera-wiz"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "nw-domain"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "nw-engine"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "hex",
  "nw-domain",
@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "nw-gpu"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "bytemuck",
  "nw-domain",
@@ -2500,7 +2500,7 @@ dependencies = [
 
 [[package]]
 name = "nw-platform"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "fs2",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "nw-service"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.23.1",
  "craft-aaf",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "nw-store"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.23.1",
  "fs2",
@@ -5628,17 +5628,19 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "hex",
  "nw-domain",
  "nw-platform",
+ "png",
  "rustix",
  "schemars 1.2.3",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",

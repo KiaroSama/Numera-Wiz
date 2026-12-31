@@ -1,17 +1,24 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { StudioProvider, useStudio } from "@/lib/store";
 import { AudioMeters } from "./AudioMeters";
 import { LeftTopInspector, RightTopInspector } from "./EffectsMixerPanels";
-import { ExportStudio } from "./ExportStudio";
-import { ImportWorkbench } from "./ImportWorkbench";
 import { ProgramMonitor } from "./ProgramMonitor";
 import { ProjectPanel } from "./ProjectPanel";
-import { StudioDialogs } from "./StudioDialogs";
 import { Timeline } from "./Timeline";
 import { TitleBar } from "./TitleBar";
 import { ToolsRail } from "./ToolsRail";
+
+const ExportStudio = lazy(() =>
+  import("./ExportStudio").then((m) => ({ default: m.ExportStudio })),
+);
+const ImportWorkbench = lazy(() =>
+  import("./ImportWorkbench").then((m) => ({ default: m.ImportWorkbench })),
+);
+const StudioDialogs = lazy(() =>
+  import("./StudioDialogs").then((m) => ({ default: m.StudioDialogs })),
+);
 
 function HomeView() {
   const s = useStudio();
@@ -41,7 +48,7 @@ function HomeView() {
             className="cursor-pointer rounded px-4 py-2 text-[13px] font-medium text-white"
             style={{ backgroundColor: "var(--nw-accent)" }}
           >
-            Open Demo Project
+            Open demo project
           </button>
           <button
             type="button"
@@ -49,7 +56,7 @@ function HomeView() {
             className="cursor-pointer rounded border px-4 py-2 text-[13px] hover:bg-[var(--nw-hover)]"
             style={{ borderColor: "var(--nw-border)" }}
           >
-            Import Media
+            Import media
           </button>
           <button
             type="button"
@@ -73,7 +80,7 @@ function StudioShell() {
   const [projWidth, setProjWidth] = useState(400);
   const [dragAxis, setDragAxis] = useState<null | "h" | "top-l" | "top-r" | "bot-l">(null);
 
-  // Strip one-use #pair= fragment immediately so browser_e2e.py never leaks pairing tokens.
+  // Strip one-use #pair= fragment immediately so xtask browser-e2e never leaks pairing tokens.
   useEffect(() => {
     if (typeof window === "undefined") {
       return;
@@ -153,17 +160,22 @@ function StudioShell() {
             className="w-full cursor-pointer rounded py-1 text-white"
             style={{ backgroundColor: "var(--nw-accent)" }}
           >
-            Queue Export
+            Queue export
           </button>
         </div>
       ) : null}
 
       {s.mode === "home" ? <HomeView /> : null}
-      {s.mode === "import" ? <ImportWorkbench /> : null}
-      {s.mode === "export" ? <ExportStudio /> : null}
+      <Suspense fallback={null}>
+        {s.mode === "import" ? <ImportWorkbench /> : null}
+        {s.mode === "export" ? <ExportStudio /> : null}
+      </Suspense>
 
       {s.mode === "edit" ? (
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <main
+          className="flex min-h-0 flex-1 flex-col overflow-hidden p-[4px]"
+          style={{ backgroundColor: "var(--nw-canvas)" }}
+        >
           <div className="flex min-h-0" style={{ height: `${topPct}%` }}>
             <div className="flex min-h-0 shrink-0" style={{ width: `${leftPct}%` }}>
               <LeftTopInspector />
@@ -171,19 +183,19 @@ function StudioShell() {
             <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="Resize source and program panels"
+              aria-label="Resize source split"
               onMouseDown={() => setDragAxis("top-l")}
               className="w-[4px] shrink-0 cursor-col-resize transition-colors hover:bg-[var(--nw-accent)]"
-              style={{ backgroundColor: "var(--nw-border)" }}
+              style={{ backgroundColor: "var(--nw-canvas)" }}
             />
             <ProgramMonitor />
             <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="Resize program and inspector panels"
+              aria-label="Resize inspector split"
               onMouseDown={() => setDragAxis("top-r")}
               className="w-[4px] shrink-0 cursor-col-resize transition-colors hover:bg-[var(--nw-accent)]"
-              style={{ backgroundColor: "var(--nw-border)" }}
+              style={{ backgroundColor: "var(--nw-canvas)" }}
             />
             <div className="flex min-h-0 shrink-0" style={{ width: `${rightWidth}px` }}>
               <RightTopInspector />
@@ -193,10 +205,10 @@ function StudioShell() {
           <div
             role="separator"
             aria-orientation="horizontal"
-            aria-label="Resize monitors and timeline"
+            aria-label="Resize timeline split"
             onMouseDown={() => setDragAxis("h")}
             className="h-[4px] shrink-0 cursor-row-resize transition-colors hover:bg-[var(--nw-accent)]"
-            style={{ backgroundColor: "var(--nw-border)" }}
+            style={{ backgroundColor: "var(--nw-canvas)" }}
           />
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -206,13 +218,23 @@ function StudioShell() {
             <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="Resize project panel and timeline"
+              aria-label="Resize project split"
               onMouseDown={() => setDragAxis("bot-l")}
               className="w-[4px] shrink-0 cursor-col-resize transition-colors hover:bg-[var(--nw-accent)]"
-              style={{ backgroundColor: "var(--nw-border)" }}
+              style={{ backgroundColor: "var(--nw-canvas)" }}
             />
             <ToolsRail />
+            <div
+              className="w-[4px] shrink-0"
+              style={{ backgroundColor: "var(--nw-canvas)" }}
+              aria-hidden="true"
+            />
             <Timeline />
+            <div
+              className="w-[4px] shrink-0"
+              style={{ backgroundColor: "var(--nw-canvas)" }}
+              aria-hidden="true"
+            />
             <AudioMeters />
           </div>
         </main>
@@ -233,7 +255,9 @@ function StudioShell() {
         </span>
       </footer>
 
-      <StudioDialogs />
+      <Suspense fallback={null}>
+        <StudioDialogs />
+      </Suspense>
     </div>
   );
 }

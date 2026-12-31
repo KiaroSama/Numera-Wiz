@@ -2,6 +2,25 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [2.1.0] - 2026-12-31
+
+### Added
+- **Pure-Rust CI and packaging tooling (`xtask/src/browser_e2e/`, `xtask/src/build_windows_msi.rs`):** replaced `ci/browser_e2e.py`, `ci/build-windows-msi.ps1`, six unused `ci/qualification/*.bash` scripts, and `apps/studio-web/postcss.config.mjs` (moved PostCSS plugin config into `apps/studio-web/package.json`) while keeping CMake files. MSI Authenticode signing stays in `release.yml` via `CurrentUser\My` certificate store thumbprint pinning with zero password CLI arguments.
+- **FFmpeg 9.1 GPU filter option tests (`crates/nw-engine/src/effect_lowering/gpu_routing.rs`):** added unit tests verifying `scale_cuda`, `bilateral_cuda`, `vpp_qsv`, `scale_qsv`, `scale_d3d11`, `nlmeans_vulkan`, `gblur_vulkan`, and `xfade_opencl` lowering and CPU fallbacks.
+
+### Changed
+- **Studio UI layout and copy polish (`apps/studio-web/src/`):** aligned 4 px gutters, panel hamburger menus, monitor transport bar and scrub ruler range handles, amber folder project bins with bottom toolbar, slim track badges with single head-frame clip thumbnails and filled audio waveforms, `116 px` `Audio Meters` rail, upgraded `OceanSunset` sky clouds and water shimmer, light-theme CSS token hygiene, and Sentence case UX copy.
+- **Performance and bundle size (`fast-anything` pass):** hoisted row-invariant `OceanSunset` math in `crates/nw-gpu/src/demo_scene.rs` (`render_demo_rgba_into`) and `gpu_host.rs` (`rgba_scratch` buffer reuse), converted `scopes.rs` BT.709 math to fixed-point integers with precomputed column maps, removed `Vec<String>` planning allocation in `gpu_routing.rs`, memoized timeline waveforms/transitions, lazy-loaded non-initial views and modals (initial route app chunk `172,496 B` -> `87,286 B`, `-49.4%`; `next build` compile `1,458 ms` -> `607 ms`; `vitest` `6.37 s` -> `3.30 s`), removed unused npm deps (`clsx`, `motion`, `tailwind-merge`), and bumped `lucide-react 1.97.0`, `oxfmt 0.85.0`, and `oxlint 1.100.0`.
+
+### Fixed
+- **Top-right Close corner hit target:** caption buttons now fill the full `38 px` height and `46 px` width flush to the window edge (`pl-2 pr-0`, `rounded-none`, Close hover `#e81123`).
+- **Maximize/Restore button icon:** tracks live Win32 window state via `is_window_maximized` and `onResized`, switching between overlapping double-squares when maximized and a single square when restored.
+- **Windows taskbar icon:** calls `win.set_icon(...)` and sends Win32 `WM_SETICON` (`ICON_BIG` and `ICON_SMALL`) for embedded icon resource `#32512` on the main window `HWND`.
+- **DX12 child `HWND` visibility:** promotes `NWGpuSurf` to `HWND_TOP` when the Program Monitor is unoccluded and hides it (`SW_HIDE`) whenever menus, modals, overlays, or non-Program views open.
+- **FFmpeg 9.1 GPU filter lowering:** mapped `scale_cuda` `flags=` to `interp_algo=`, mapped `eq=` parameters onto `vpp_qsv=procamp=1:...`, stopped forwarding unsupported CPU keys to `scale_qsv`/`bilateral_cuda`/`nlmeans_vulkan`/`gblur_vulkan`/`xfade_opencl`, prevented multi-option `gblur=` from collapsing into `BoxBlur`, and added `scale_d3d11` under `D3d11va`.
+- **Parallel test race (`crates/nw-engine/src/budget.rs`):** wait loop now checks both `budget.status().1 == 2` and `session_registry_status().admitted() == 0`.
+- **Static analysis cleanup:** renamed `PASS` constant to `STATUS_PASSED` in `xtask/src/owner_preflight/observations.rs` and `overlap.rs`, switched MSI staging and WiX CLI dirs to `tempfile::Builder`, and used explicit loopback `SocketAddr` in `browser_e2e`.
+
 ## [2.0.1] - 2026-12-31
 
 ### Fixed

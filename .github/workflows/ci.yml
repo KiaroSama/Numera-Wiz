@@ -497,7 +497,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 ci/browser_e2e.py \
+          cargo run --locked -p xtask -- browser-e2e \
             --mode ci-debug \
             --components-dir "$NW_COMPONENTS_DIR" \
             --evidence-out "$RUNNER_TEMP/browser-e2e-ci.json"

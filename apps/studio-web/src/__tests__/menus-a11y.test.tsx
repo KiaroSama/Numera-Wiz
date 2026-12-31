@@ -32,11 +32,11 @@ describe("Menus and Switch Accessibility (V170-A11Y-MENU-001 & V170-A11Y-SWITCH-
     expect(screen.getByLabelText("Audio 2 volume")).toBeInTheDocument();
   });
 
-  it("renders full-width caption textarea inputs (closes V170-UI-CAP-WIDTH-001)", () => {
+  it("renders full-width caption textarea inputs (closes V170-UI-CAP-WIDTH-001)", async () => {
     render(<StudioApp />);
     fireEvent.click(screen.getByRole("tab", { name: "Text" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add Caption" }));
-    const box = screen.getByDisplayValue("New caption line");
+    fireEvent.click(await screen.findByRole("button", { name: "Add Caption" }, { timeout: 5000 }));
+    const box = await screen.findByDisplayValue("New caption line", undefined, { timeout: 5000 });
     expect(box.className).toContain("w-full");
   });
 });

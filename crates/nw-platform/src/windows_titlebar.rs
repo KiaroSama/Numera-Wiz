@@ -119,6 +119,53 @@ pub fn send_window_to_bottom_work_area(hwnd_raw: isize) {
 #[cfg(not(windows))]
 pub fn send_window_to_bottom_work_area(_hwnd_raw: isize) {}
 
+/// Explicitly bind `ICON_BIG` and `ICON_SMALL` from the executable's embedded `#32512` icon
+/// group so Windows 11 taskbar buttons never fall back to a blank generic window icon.
+#[cfg(windows)]
+pub fn apply_window_taskbar_icon(hwnd_raw: isize) {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LoadImageW,
+            SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+        },
+    };
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = hwnd_raw as HWND;
+    #[expect(
+        unsafe_code,
+        reason = "Audited Win32 LoadImageW + SendMessageW(WM_SETICON) loading embedded icon group 32512 onto an application-owned HWND."
+    )]
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        if hinst.is_null() {
+            return;
+        }
+        let icon_res: *const u16 = 32512usize as *const u16;
+        let hicon_big = LoadImageW(hinst, icon_res, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
+        if !hicon_big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, hicon_big as LPARAM);
+        }
+        let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+        let hicon_small = LoadImageW(hinst, icon_res, IMAGE_ICON, sm_w, sm_h, 0);
+        if !hicon_small.is_null() {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                ICON_SMALL as WPARAM,
+                hicon_small as LPARAM,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_window_taskbar_icon(_hwnd_raw: isize) {}
+
 /// Display a native Windows error dialog when interactive startup fails before a UI frame exists.
 #[cfg(windows)]
 pub fn show_error_dialog(title: &str, message: &str) {

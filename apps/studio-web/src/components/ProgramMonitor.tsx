@@ -1,23 +1,30 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
   ChevronLeft,
   ChevronRight,
   Flag,
+  Layers,
+  Menu,
   Pause,
   Play,
+  Plus,
   SkipBack,
   SkipForward,
   Upload,
+  Wrench,
 } from "lucide-react";
 import { drawDemoScene } from "@/lib/demoCanvas";
 import { setPreviewFrame, setViewportRect } from "@/lib/ipc";
 import { formatTimecode } from "@/lib/presets";
 import { useStudio } from "@/lib/store";
 import { tryRenderWebglFrame } from "@/lib/webglProgram";
-import { VideoScopesView } from "./ColorScopesPanels";
+
+const VideoScopesView = lazy(() =>
+  import("./ColorScopesPanels").then((m) => ({ default: m.VideoScopesView })),
+);
 
 const TOTAL_FRAMES = 642; // 00:00:26:18
 
@@ -47,7 +54,6 @@ export function ProgramMonitor() {
     [s.captions, s.playheadFrame, s.showCaptions],
   );
 
-  // Render live GPU WebGL2 preview (with Canvas2D fallback for jsdom/non-WebGL2 hosts).
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) {
@@ -93,14 +99,24 @@ export function ProgramMonitor() {
     return () => window.cancelAnimationFrame(raf);
   }, [activeScene, res, s.displayMode, s.grade, s.midTopTab, s.playheadFrame]);
 
-  // Sync transparent wgpu cutout rectangle to Tauri child HWND when native GPU surface is active.
+  // Sync native DX12/Vulkan child HWND geometry; hide cleanly when occluded by overlays or dialogs.
+  const hasVisibleLayer = s.layers.some((l) => l.visible);
   useEffect(() => {
     const el = viewportRef.current;
     if (!el || !s.gpuStatus.active) {
       return;
     }
     const send = () => {
-      const covered = s.midTopTab !== "program" || s.mode !== "edit" || s.dialog !== null;
+      const covered =
+        s.midTopTab !== "program" ||
+        s.mode !== "edit" ||
+        s.dialog !== null ||
+        s.quickExportOpen ||
+        s.prefs.showRulers ||
+        s.prefs.safeMargins ||
+        s.prefs.showGuides ||
+        hasVisibleLayer ||
+        activeCaption !== null;
       if (covered) {
         void setViewportRect(0, 0, 0, 0);
         return;
@@ -123,36 +139,60 @@ export function ProgramMonitor() {
       window.removeEventListener("resize", send);
       void setViewportRect(0, 0, 0, 0);
     };
-  }, [s.dialog, s.gpuStatus.active, s.midTopTab, s.mode]);
+  }, [
+    activeCaption,
+    hasVisibleLayer,
+    s.dialog,
+    s.gpuStatus.active,
+    s.midTopTab,
+    s.mode,
+    s.prefs.safeMargins,
+    s.prefs.showGuides,
+    s.prefs.showRulers,
+    s.quickExportOpen,
+  ]);
 
-  const progressPct = Math.min(100, Math.max(0, (s.playheadFrame / TOTAL_FRAMES) * 100));
-
-  // Keep native DX12/Vulkan swapchain synced with live scene/playhead when active.
   useEffect(() => {
-    if (!s.gpuStatus.active || s.midTopTab !== "program" || s.dialog !== null) {
+    if (
+      !s.gpuStatus.active ||
+      s.midTopTab !== "program" ||
+      s.dialog !== null ||
+      s.quickExportOpen
+    ) {
       return;
     }
     const raf = window.requestAnimationFrame(() => {
       void setPreviewFrame(activeScene, s.playheadFrame / 24);
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeScene, s.dialog, s.gpuStatus.active, s.midTopTab, s.playheadFrame]);
+  }, [activeScene, s.dialog, s.gpuStatus.active, s.midTopTab, s.playheadFrame, s.quickExportOpen]);
+
+  const progressPct = Math.min(100, Math.max(0, (s.playheadFrame / TOTAL_FRAMES) * 100));
 
   return (
     <section
-      aria-label="Program Monitor"
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
-      style={{ backgroundColor: "var(--nw-surface-1)" }}
+      aria-label="Program monitor"
+      className="flex min-h-0 min-w-0 flex-1 flex-col border"
+      style={{
+        backgroundColor: "var(--nw-surface-1)",
+        borderColor: "var(--nw-border)",
+      }}
     >
       <div
-        className="flex h-[28px] shrink-0 items-center justify-between border-b px-2"
-        style={{ backgroundColor: "var(--nw-surface-1)", borderColor: "var(--nw-border)" }}
+        className="flex h-[28px] shrink-0 items-center justify-between border-b px-1.5"
+        style={{ borderColor: "var(--nw-border)" }}
       >
-        <div role="tablist" aria-label="Monitor tabs" className="flex items-center gap-1">
+        <div role="tablist" aria-label="Monitor tabs" className="flex items-center gap-0.5">
+          <Menu
+            className="mr-1 h-3.5 w-3.5 shrink-0"
+            style={{ color: "var(--nw-muted)" }}
+            aria-hidden="true"
+          />
           {[
             { id: "program", label: "Program" },
             { id: "scopes", label: "Video Scopes" },
-            { id: "color_ref", label: "Reference" },
+            { id: "color_ref", label: "Color Grading" },
+            { id: "reference", label: "Reference" },
           ].map((t) => {
             const active = s.midTopTab === t.id;
             return (
@@ -197,15 +237,17 @@ export function ProgramMonitor() {
           }}
         >
           <option value="composite">Composite</option>
-          <option value="red">Red Channel</option>
-          <option value="green">Green Channel</option>
-          <option value="blue">Blue Channel</option>
+          <option value="red">Red channel</option>
+          <option value="green">Green channel</option>
+          <option value="blue">Blue channel</option>
           <option value="alpha">Alpha</option>
         </select>
       </div>
 
       {s.midTopTab === "scopes" ? (
-        <VideoScopesView scene={activeScene} />
+        <Suspense fallback={null}>
+          <VideoScopesView scene={activeScene} />
+        </Suspense>
       ) : (
         <div
           className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-2"
@@ -213,13 +255,9 @@ export function ProgramMonitor() {
         >
           <div
             ref={viewportRef}
-            className="relative aspect-video max-h-full w-full max-w-[960px] overflow-hidden border"
-            style={{
-              borderColor: "var(--nw-border)",
-              backgroundColor: "#0b0d12",
-            }}
+            className="relative aspect-video max-h-full w-full max-w-[1040px] overflow-hidden"
+            style={{ backgroundColor: "#0a0a0c" }}
           >
-            {/* Always-visible GPU WebGL2 preview canvas (Canvas2D fallback in headless/jsdom). */}
             <canvas
               id="canvas"
               ref={canvasRef}
@@ -316,16 +354,16 @@ export function ProgramMonitor() {
 
             {s.midTopTab === "color_ref" ? (
               <div className="pointer-events-none absolute top-2 left-2 rounded bg-black/70 px-2 py-0.5 text-[11px] text-white">
-                Reference Frame · {activeClip?.name ?? "None"}
+                Reference frame · {activeClip?.name ?? "None"}
               </div>
             ) : null}
           </div>
         </div>
       )}
 
-      {/* Timecode + Scrubber + 14 Transport Controls */}
+      {/* Timecode + Scrubber Ruler + 12 Flat White Transport Icons */}
       <div
-        className="shrink-0 border-t px-3 py-1.5"
+        className="shrink-0 border-t px-3 pt-1.5 pb-1.5"
         style={{
           backgroundColor: "var(--nw-surface-1)",
           borderColor: "var(--nw-border)",
@@ -333,14 +371,17 @@ export function ProgramMonitor() {
       >
         <div className="mb-1 flex items-center justify-between gap-2 text-[12px]">
           <div className="flex items-center gap-2">
-            <span className="font-mono font-semibold" style={{ color: "var(--nw-accent)" }}>
+            <span
+              className="font-mono text-[13px] font-semibold"
+              style={{ color: "var(--nw-cyan)" }}
+            >
               {formatTimecode(s.playheadFrame)}
             </span>
             <select
               aria-label="Monitor zoom"
               value={zoom}
               onChange={(e) => setZoom(e.target.value)}
-              className="h-5 cursor-pointer rounded border px-1 text-[11px]"
+              className="h-5 cursor-pointer rounded-sm border px-1.5 text-[11px]"
               style={{
                 backgroundColor: "var(--nw-surface-2)",
                 borderColor: "var(--nw-border)",
@@ -358,7 +399,7 @@ export function ProgramMonitor() {
               aria-label="Playback resolution"
               value={res}
               onChange={(e) => setRes(e.target.value)}
-              className="h-5 cursor-pointer rounded border px-1 text-[11px]"
+              className="h-5 cursor-pointer rounded-sm border px-1.5 text-[11px]"
               style={{
                 backgroundColor: "var(--nw-surface-2)",
                 borderColor: "var(--nw-border)",
@@ -369,36 +410,55 @@ export function ProgramMonitor() {
               <option>1/2</option>
               <option>1/4</option>
             </select>
-            <span className="font-mono" style={{ color: "var(--nw-muted)" }}>
+            <button
+              type="button"
+              aria-label="Monitor settings"
+              title="Monitor settings"
+              onClick={() => s.setDialog("preferences")}
+              className="flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+              style={{ color: "var(--nw-muted)" }}
+            >
+              <Wrench className="h-3 w-3" />
+            </button>
+            <span className="font-mono text-[12px]" style={{ color: "var(--nw-text)" }}>
               {formatTimecode(TOTAL_FRAMES)}
             </span>
           </div>
         </div>
 
-        <div className="relative mb-1.5 flex h-4 items-center">
-          <input
-            type="range"
-            aria-label="Program timeline scrubber"
-            min={0}
-            max={TOTAL_FRAMES}
-            value={s.playheadFrame}
-            onChange={(e) => s.setPlayheadFrame(Number(e.target.value))}
-            className="h-1 w-full cursor-pointer accent-[var(--nw-accent)]"
+        {/* Tick-marked scrub ruler + hollow circle range bar */}
+        <div className="relative mb-1 flex h-5 flex-col justify-end">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-2.5 opacity-35"
+            style={{
+              backgroundImage:
+                "repeating-linear-gradient(90deg, #9ca3af 0px, #9ca3af 1px, transparent 1px, transparent 12px)",
+            }}
           />
           {s.markers.map((m) => (
             <button
               key={m.id}
               type="button"
               title={`${m.name} (${formatTimecode(m.frame)})`}
-              aria-label={`Jump to marker ${m.name}`}
+              aria-label={`Jump to ${m.name}`}
               onClick={() => s.setPlayheadFrame(m.frame)}
-              className="absolute -top-0.5 h-2.5 w-2 -translate-x-1/2 cursor-pointer rounded-sm"
+              className="absolute top-0 h-2.5 w-1.5 -translate-x-1/2 cursor-pointer rounded-t-[1px]"
               style={{
                 left: `${Math.min(100, (m.frame / TOTAL_FRAMES) * 100)}%`,
                 backgroundColor: m.color,
               }}
             />
           ))}
+          <input
+            type="range"
+            aria-label="Program scrubber"
+            min={0}
+            max={TOTAL_FRAMES}
+            value={s.playheadFrame}
+            onChange={(e) => s.setPlayheadFrame(Number(e.target.value))}
+            className="nw-range-circle relative z-10 w-full cursor-pointer"
+          />
           <div
             aria-hidden="true"
             className="pointer-events-none sr-only"
@@ -406,11 +466,12 @@ export function ProgramMonitor() {
           />
         </div>
 
-        <div className="flex items-center justify-center gap-1">
+        {/* 12 crisp flat white centered transport icons + right '+' */}
+        <div className="relative flex items-center justify-center gap-1 pt-0.5">
           <button
             type="button"
-            title="Add Marker (M)"
-            aria-label="Add Marker"
+            title="Add marker (M)"
+            aria-label="Add marker"
             onClick={() => s.addMarker()}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
@@ -418,8 +479,8 @@ export function ProgramMonitor() {
           </button>
           <button
             type="button"
-            title="Mark In (I)"
-            aria-label="Mark In"
+            title="Mark in (I)"
+            aria-label="Mark in"
             onClick={() => s.setInFrame(s.playheadFrame)}
             className="h-6 cursor-pointer rounded px-1.5 font-mono text-[12px] hover:bg-[var(--nw-hover)]"
           >
@@ -427,8 +488,8 @@ export function ProgramMonitor() {
           </button>
           <button
             type="button"
-            title="Mark Out (O)"
-            aria-label="Mark Out"
+            title="Mark out (O)"
+            aria-label="Mark out"
             onClick={() => s.setOutFrame(s.playheadFrame)}
             className="h-6 cursor-pointer rounded px-1.5 font-mono text-[12px] hover:bg-[var(--nw-hover)]"
           >
@@ -436,8 +497,8 @@ export function ProgramMonitor() {
           </button>
           <button
             type="button"
-            title="Go to In"
-            aria-label="Go to In"
+            title="Go to in"
+            aria-label="Go to in"
             onClick={() => s.setPlayheadFrame(s.inFrame ?? 0)}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
@@ -445,8 +506,8 @@ export function ProgramMonitor() {
           </button>
           <button
             type="button"
-            title="Step Back 1 Frame"
-            aria-label="Step Back"
+            title="Step back 1 frame"
+            aria-label="Step back"
             onClick={() => s.setPlayheadFrame(Math.max(0, s.playheadFrame - 1))}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
@@ -457,15 +518,18 @@ export function ProgramMonitor() {
             title={s.playing ? "Pause (Space)" : "Play (Space)"}
             aria-label={s.playing ? "Pause" : "Play"}
             onClick={() => s.setPlaying((p) => !p)}
-            className="flex h-6 w-7 cursor-pointer items-center justify-center rounded text-white"
-            style={{ backgroundColor: "var(--nw-accent)" }}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
-            {s.playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {s.playing ? (
+              <Pause className="h-3.5 w-3.5 fill-current" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" />
+            )}
           </button>
           <button
             type="button"
-            title="Step Forward 1 Frame"
-            aria-label="Step Forward"
+            title="Step forward 1 frame"
+            aria-label="Step forward"
             onClick={() => s.setPlayheadFrame(Math.min(TOTAL_FRAMES, s.playheadFrame + 1))}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
@@ -473,8 +537,8 @@ export function ProgramMonitor() {
           </button>
           <button
             type="button"
-            title="Go to Out"
-            aria-label="Go to Out"
+            title="Go to out"
+            aria-label="Go to out"
             onClick={() => s.setPlayheadFrame(s.outFrame ?? TOTAL_FRAMES)}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
@@ -482,8 +546,17 @@ export function ProgramMonitor() {
           </button>
           <button
             type="button"
-            title="Export Frame"
-            aria-label="Export Frame"
+            title="Insert edit"
+            aria-label="Insert edit"
+            onClick={() => s.splitAtPlayhead()}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+          >
+            <Layers className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Export frame"
+            aria-label="Export frame"
             onClick={() => s.setDialog("export_frame")}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
@@ -491,12 +564,22 @@ export function ProgramMonitor() {
           </button>
           <button
             type="button"
-            title="Export Media"
-            aria-label="Export Media"
+            title="Export media"
+            aria-label="Export media"
             onClick={() => s.setMode("export")}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
           >
             <Upload className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Button editor"
+            aria-label="Button editor"
+            onClick={() => s.setDialog("command_palette")}
+            className="absolute right-0 flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-[var(--nw-hover)]"
+            style={{ color: "var(--nw-muted)" }}
+          >
+            <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>

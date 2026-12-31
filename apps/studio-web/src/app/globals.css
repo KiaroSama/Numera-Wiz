@@ -1,15 +1,16 @@
 @import "tailwindcss";
 
 :root {
-  --nw-bg: #000000;
+  --nw-bg: #121212;
   --nw-panel: #1d1d1d;
-  --nw-header: #141414;
-  --nw-surface: #252527;
+  --nw-header: #181818;
+  --nw-surface: #262628;
   --nw-border: #303030;
   --nw-text: #d8d8dc;
-  --nw-text-dim: #8f8f97;
+  --nw-text-dim: #94949c;
   --nw-accent: #2f6bdf;
-  --nw-danger: #dc2626;
+  --nw-cyan: #38bdf8;
+  --nw-danger: #e81123;
   --nw-ok: #22c55e;
   --nw-warn: #f59e0b;
   --nw-font-size: 14px;
@@ -136,4 +137,43 @@ button:disabled {
   overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--nw-border) transparent;
+}
+
+.nw-range-circle {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  background: #404045;
+  border-radius: 9999px;
+  outline: none;
+}
+
+.nw-range-circle::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: #1d1d1d;
+  border: 2px solid #e5e7eb;
+  cursor: pointer;
+}
+
+.nw-zoom-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  background: #48484f;
+  outline: none;
+}
+
+.nw-zoom-thumb::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 6px;
+  height: 12px;
+  border-radius: 1px;
+  background: #d4d4d8;
+  border: 1px solid #121212;
+  cursor: pointer;
 }

@@ -6,7 +6,7 @@ use std::path::Path;
 
 mod overlap;
 
-const PASS: &str = "supported_and_passed";
+const STATUS_PASSED: &str = "supported_and_passed";
 const FAIL: &str = "supported_but_failed";
 const NOT_RUN: &str = "not_run";
 const UNAVAILABLE: &str = "unavailable_on_this_device";
@@ -139,13 +139,13 @@ fn decode_case(
     fixture: &Value,
     (id, codec, depth): (&str, &str, usize),
 ) -> Result<()> {
-    let status = known_status(row, &[PASS, FAIL, NOT_RUN])?;
+    let status = known_status(row, &[STATUS_PASSED, FAIL, NOT_RUN])?;
     ensure!(
         row["id"] == id && row["fixture_sha256"] == fixture["encoded"]["sha256"],
         "NVDEC observation differs from the selected encoded fixture"
     );
     size(row, "elapsed_ms")?;
-    if status != PASS {
+    if status != STATUS_PASSED {
         fields(
             row,
             &["id", "status", "reason", "fixture_sha256", "elapsed_ms"],
@@ -204,12 +204,12 @@ pub(super) fn mirror_frames(frames: &[Value]) -> Result<()> {
 }
 
 fn component_case(row: &Value, fixture: &Value) -> Result<()> {
-    let status = known_status(row, &[PASS, FAIL, NOT_RUN])?;
+    let status = known_status(row, &[STATUS_PASSED, FAIL, NOT_RUN])?;
     ensure!(
         row["id"] == policy::COMPONENT_ENCODE,
         "Missing fixed component encode case"
     );
-    if status != PASS {
+    if status != STATUS_PASSED {
         fields(row, &["id", "status", "reason"])?;
         text(row, "reason", 256)?;
         return Ok(());
@@ -280,7 +280,7 @@ fn cpu_output(row: &Value) -> Result<()> {
 }
 
 fn cpu_cancellation(active: &Value) -> Result<&str> {
-    let status = known_status(active, &[PASS, NOT_RUN])?;
+    let status = known_status(active, &[STATUS_PASSED, NOT_RUN])?;
     match active["native_cancellation"].as_str() {
         Some("active_verification") => {
             fields(
@@ -296,7 +296,7 @@ fn cpu_cancellation(active: &Value) -> Result<&str> {
                 ],
             )?;
             ensure!(
-                status == PASS
+                status == STATUS_PASSED
                     && active["accepted_state"] == "verifying"
                     && active["terminal"] == "cancelled"
                     && active["published"] == false
@@ -304,7 +304,7 @@ fn cpu_cancellation(active: &Value) -> Result<&str> {
                     && size(active, "prepared_stage_count")? > 0,
                 "Active CPU cancellation lacks its verified execution and closure evidence"
             );
-            Ok(PASS)
+            Ok(STATUS_PASSED)
         }
         Some(phase @ ("queued" | "dispatcher_admitted")) => {
             fields(
@@ -343,7 +343,7 @@ fn cpu_cancellation(active: &Value) -> Result<&str> {
             cpu_output(&active["output"])?;
             Ok(NOT_RUN)
         }
-        None if status == PASS => {
+        None if status == STATUS_PASSED => {
             fields(active, &["status", "terminal", "published"])?;
             ensure!(
                 active["terminal"] == "cancelled" && active["published"] == false,
@@ -367,7 +367,7 @@ fn cpu_cancellation(active: &Value) -> Result<&str> {
 }
 
 fn cpu_case(row: &Value, fixture: &Value) -> Result<Value> {
-    let status = known_status(row, &[PASS, FAIL])?;
+    let status = known_status(row, &[STATUS_PASSED, FAIL])?;
     if status == FAIL {
         fields(row, &["status", "reason"])?;
         text(row, "reason", 256)?;
@@ -437,7 +437,7 @@ pub(super) fn validate_report(report: &Value, fixtures: &Value) -> Result<Value>
             row["id"] == id,
             "The owner probe case ID differs from source"
         );
-        known_status(row, &[PASS, FAIL, NOT_RUN, UNAVAILABLE])?;
+        known_status(row, &[STATUS_PASSED, FAIL, NOT_RUN, UNAVAILABLE])?;
     }
     for ((row, fixture), definition) in decode_cases.iter().zip(corpus).zip(policy::DECODE_CASES) {
         decode_case(row, fixture, definition)?;
@@ -445,7 +445,8 @@ pub(super) fn validate_report(report: &Value, fixtures: &Value) -> Result<Value>
     component_case(component, &corpus[0])?;
     overlap::validate(overlap, usage, component, &corpus[0], report)?;
     let cpu = cpu_case(&report["native_cpu_compute"], &corpus[0])?;
-    let all = cases.iter().all(|row| row["status"] == PASS) && cpu["status"] == PASS;
+    let all =
+        cases.iter().all(|row| row["status"] == STATUS_PASSED) && cpu["status"] == STATUS_PASSED;
     let case_status = cases
         .iter()
         .map(|row| {
@@ -485,16 +486,16 @@ pub(super) fn self_check() -> Result<()> {
         validate_device(&probe).is_err(),
         "Unexpected hardware was admitted by a matching checksum"
     );
-    let legacy = json!({"status":PASS,"terminal":"cancelled","published":false});
+    let legacy = json!({"status":STATUS_PASSED,"terminal":"cancelled","published":false});
     ensure!(
         cpu_cancellation(&legacy)? == NOT_RUN,
         "A legacy receipt acquired active credit"
     );
-    let mut accepted = json!({"status":PASS,"terminal":"cancelled","published":false,
+    let mut accepted = json!({"status":STATUS_PASSED,"terminal":"cancelled","published":false,
         "native_cancellation":"active_verification","accepted_state":"verifying",
         "terminal_code":"CANCELLED","prepared_stage_count":1});
     ensure!(
-        cpu_cancellation(&accepted)? == PASS,
+        cpu_cancellation(&accepted)? == STATUS_PASSED,
         "Verified active cancellation was refused"
     );
     accepted["terminal"] = json!("succeeded");
@@ -509,7 +510,7 @@ pub(super) fn self_check() -> Result<()> {
             cpu_cancellation(&row)? == NOT_RUN,
             "An uncertain execution acquired active credit"
         );
-        row["status"] = json!(PASS);
+        row["status"] = json!(STATUS_PASSED);
         ensure!(
             cpu_cancellation(&row).is_err(),
             "An uncertain execution claimed active cancellation"
