@@ -195,6 +195,34 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     )
     .unwrap();
     assert!(comp.filter_chain.contains("acompressor="));
+    let hard_knee = lower_effect(
+        "nw.audio.dynamics.compressor_hard_knee",
+        &BTreeMap::new(),
+        &GpuPolicy::default(),
+        1920,
+        1080,
+    )
+    .unwrap();
+    assert_eq!(
+        hard_knee.filter_chain,
+        format!("{}:knee=1", comp.filter_chain)
+    );
+    assert!(!comp.filter_chain.contains("knee="));
+    for unchanged in [
+        "nw.audio.dynamics.multiband",
+        "nw.audio.dynamics.rack",
+        "nw.audio.dynamics.tube_style",
+    ] {
+        let lowered = lower_effect(
+            unchanged,
+            &BTreeMap::new(),
+            &GpuPolicy::default(),
+            1920,
+            1080,
+        )
+        .unwrap();
+        assert_eq!(lowered.filter_chain, comp.filter_chain);
+    }
 
     let echo = lower_effect(
         "nw.audio.delay.echo",
