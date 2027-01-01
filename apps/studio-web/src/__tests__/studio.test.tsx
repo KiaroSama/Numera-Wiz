@@ -2,6 +2,12 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { StudioApp } from "@/components/StudioApp";
 
+function expectTab(panel: string, name: string) {
+  expect(
+    within(screen.getByRole("tablist", { name: panel })).getByRole("tab", { name }),
+  ).toHaveAttribute("aria-selected", "true");
+}
+
 describe("StudioApp v2.1.0", () => {
   it("mounts the program canvas, hidden boot-status, and unclipped Audio Meters header", () => {
     render(<StudioApp />);
@@ -40,11 +46,6 @@ describe("StudioApp v2.1.0", () => {
   it("selects complete workspace panels from any previous workspace", () => {
     render(<StudioApp />);
     const picker = screen.getByRole("combobox", { name: "Workspace preset" });
-    const expectTab = (panel: string, name: string) => {
-      expect(
-        within(screen.getByRole("tablist", { name: panel })).getByRole("tab", { name }),
-      ).toHaveAttribute("aria-selected", "true");
-    };
 
     fireEvent.change(picker, { target: { value: "effects" } });
     expectTab("Project panel tabs", "Effects");
