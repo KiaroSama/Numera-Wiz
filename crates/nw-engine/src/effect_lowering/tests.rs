@@ -196,6 +196,50 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     .unwrap();
     assert!(comp.filter_chain.contains("acompressor="));
 
+    let default_denoise = lower_effect(
+        "nw.audio.cleanup.denoise",
+        &BTreeMap::new(),
+        &cpu_policy,
+        1920,
+        1080,
+    )
+    .unwrap();
+    assert_eq!(default_denoise.filter_chain, "afftdn=nr=12");
+    for (requested, expected) in [
+        (0.0, "anull"),
+        (-0.0, "anull"),
+        (-1.0, "anull"),
+        (0.000_001, "afftdn=nr=0.01"),
+        (0.009, "afftdn=nr=0.01"),
+        (0.01, "afftdn=nr=0.01"),
+        (12.3456, "afftdn=nr=12.3456"),
+        (48.0, "afftdn=nr=48"),
+        (60.0, "afftdn=nr=48"),
+    ] {
+        let lowered = lower_effect(
+            "nw.audio.cleanup.denoise",
+            &BTreeMap::from([("reduction_db".into(), requested)]),
+            &cpu_policy,
+            1920,
+            1080,
+        )
+        .unwrap();
+        assert_eq!(lowered.filter_chain, expected, "reduction_db={requested}");
+        assert_eq!(lowered.media_kind, "audio");
+        assert!(!lowered.gpu_accelerated);
+    }
+    for requested in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let err = lower_effect(
+            "nw.audio.cleanup.denoise",
+            &BTreeMap::from([("reduction_db".into(), requested)]),
+            &cpu_policy,
+            1920,
+            1080,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "VALIDATION_ERROR");
+    }
+
     let echo = lower_effect(
         "nw.audio.delay.echo",
         &BTreeMap::new(),
