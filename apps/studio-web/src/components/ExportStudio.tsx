@@ -21,6 +21,26 @@ export function ExportStudio() {
 
   const selectedPreset = EXPORT_PRESETS.find((p) => p.name === presetName) ?? EXPORT_PRESETS[0];
 
+  async function requestExport() {
+    setExportPending(true);
+    setExportError(null);
+    const accepted = await studioCommand("media.export", {
+      fileName,
+      presetName,
+      format: selectedPreset?.format ?? "MP4",
+      location,
+    });
+    setExportPending(false);
+    if (!accepted) {
+      setExportError(
+        "No export job was confirmed by the engine. Check the engine before retrying.",
+      );
+      s.setStatus(`Export unconfirmed: ${fileName}`);
+      return;
+    }
+    s.setStatus(`Export request accepted: ${fileName}`);
+  }
+
   return (
     <main
       aria-label="Export studio"
@@ -215,25 +235,7 @@ export function ExportStudio() {
               <button
                 type="button"
                 disabled={exportPending}
-                onClick={async () => {
-                  setExportPending(true);
-                  setExportError(null);
-                  const accepted = await studioCommand("media.export", {
-                    fileName,
-                    presetName,
-                    format: selectedPreset?.format ?? "MP4",
-                    location,
-                  });
-                  setExportPending(false);
-                  if (!accepted) {
-                    setExportError(
-                      "No export job was confirmed by the engine. Check the engine before retrying.",
-                    );
-                    s.setStatus(`Export unconfirmed: ${fileName}`);
-                    return;
-                  }
-                  s.setStatus(`Export request accepted: ${fileName}`);
-                }}
+                onClick={() => void requestExport()}
                 className="cursor-pointer rounded px-4 py-1.5 font-medium text-white"
                 style={{ backgroundColor: "var(--nw-accent)" }}
               >
