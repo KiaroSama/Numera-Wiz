@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { studioCommand } from "@/lib/ipc";
 import { EXPORT_PRESETS } from "@/lib/presets";
 import { useStudio } from "@/lib/store";
+import { CommittedProjects } from "./CommittedProjects";
 
 export function ExportStudio() {
   const s = useStudio();
@@ -91,6 +92,7 @@ export function ExportStudio() {
       {/* Center max-w-[760px] form closes V170-UI-EXPORT-001 */}
       <div className="flex min-h-0 flex-1 justify-center overflow-y-auto p-6">
         <div className="w-full max-w-[760px] space-y-5">
+          <CommittedProjects />
           <div
             className="space-y-4 rounded-lg border p-5"
             style={{ backgroundColor: "var(--nw-surface-1)", borderColor: "var(--nw-border)" }}
