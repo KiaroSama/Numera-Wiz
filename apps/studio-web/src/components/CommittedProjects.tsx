@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { readCommittedProjects, type CommittedProjectPage } from "@/lib/engineProjects";
+import { readCommittedProjects } from "@/lib/engineProjects";
+import type { CommittedProjectPage } from "@/lib/engineProjects";
 
 export function CommittedProjects() {
   const [page, setPage] = useState<CommittedProjectPage | null>(null);

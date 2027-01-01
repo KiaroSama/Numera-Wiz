@@ -7,7 +7,7 @@ interface ProjectSummary {
 }
 
 export interface CommittedProjectPage {
-  items: ProjectSummary[];
+  items: Array<ProjectSummary>;
   hasMore: boolean;
 }
 
@@ -31,9 +31,12 @@ export function pairBrowserEngine(proof: string): Promise<void> {
       if (!response.ok) {
         return;
       }
-      const value = await response.json();
+      const value: unknown = await response.json();
       if (
         generation === pairingGeneration &&
+        typeof value === "object" &&
+        value !== null &&
+        "bearer" in value &&
         typeof value.bearer === "string" &&
         value.bearer.length > 0
       ) {
