@@ -357,3 +357,36 @@ fn proxy_attach_detach_and_marker_csv_export() {
     assert!(csv.contains("\"Cut, \"\"Here\"\"\""));
     assert_eq!(exported["count"], 1);
 }
+
+#[test]
+fn proxy_attach_rejects_invalid_batch_without_mutation() {
+    let mut state = EditorialVisualState::default();
+    let imported = apply_operation(
+        &mut state,
+        "assets.import",
+        &json!({"authorized_inputs": ["/media/hero.mov"]}),
+    )
+    .expect("import");
+    let aid = imported["imported_asset_ids"][0]
+        .as_str()
+        .expect("asset id")
+        .to_owned();
+    let before = state.clone();
+
+    for invalid in [
+        json!({"asset_id": "missing-asset", "proxy_path": "/proxies/missing.mp4"}),
+        json!({"asset_id": aid}),
+        json!({"asset_id": aid, "proxy_path": "  "}),
+    ] {
+        let result = apply_operation(
+            &mut state,
+            "proxies.attach",
+            &json!({"asset_proxy_pairs": [
+                {"asset_id": aid, "proxy_path": "/proxies/hero.mp4"},
+                invalid
+            ]}),
+        );
+        assert!(result.is_err());
+        assert_eq!(state, before, "invalid batch must not mutate state");
+    }
+}

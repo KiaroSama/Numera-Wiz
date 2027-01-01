@@ -577,32 +577,48 @@ fn dispatch(state: &mut EditorialVisualState, id: &str, params: &Value) -> Resul
         }
         "proxies.attach" => {
             check_revision(state, params)?;
-            let mut attached = Vec::new();
-            if let Some(pairs) = params.get("asset_proxy_pairs").and_then(Value::as_array) {
-                for p in pairs {
-                    if let (Some(aid), Some(proxy_path)) = (
-                        p.get("asset_id").and_then(Value::as_str),
-                        p.get("proxy_path").and_then(Value::as_str),
-                    ) {
-                        let rec = ProxyRecord {
-                            asset_id: aid.to_owned(),
-                            proxy_path: proxy_path.to_owned(),
-                            preset_id: p
-                                .get("preset_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("h264_720p")
-                                .to_owned(),
-                            width: p.get("width").and_then(Value::as_u64).unwrap_or(1280) as u32,
-                            height: p.get("height").and_then(Value::as_u64).unwrap_or(720) as u32,
-                            attached: true,
-                        };
-                        state.proxies.insert(aid.to_owned(), rec);
-                        if let Some(asset) = state.assets.get_mut(aid) {
-                            asset.proxy_id = Some(proxy_path.to_owned());
-                        }
-                        attached.push(aid.to_owned());
-                    }
+            let pairs = params
+                .get("asset_proxy_pairs")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    DomainError::new("VALIDATION_ERROR", "Expected an array of asset/proxy pairs")
+                        .field("asset_proxy_pairs")
+                })?;
+            let mut records = Vec::with_capacity(pairs.len());
+            for p in pairs {
+                let aid = req_str(p, "asset_id")?;
+                let proxy_path = p
+                    .get("proxy_path")
+                    .and_then(Value::as_str)
+                    .filter(|path| !path.trim().is_empty())
+                    .ok_or_else(|| {
+                        DomainError::new("VALIDATION_ERROR", "Missing required field: proxy_path")
+                            .field("proxy_path")
+                    })?;
+                if !state.assets.contains_key(&aid) {
+                    return Err(DomainError::object_not_found().field("asset_id"));
                 }
+                records.push(ProxyRecord {
+                    asset_id: aid,
+                    proxy_path: proxy_path.to_owned(),
+                    preset_id: p
+                        .get("preset_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("h264_720p")
+                        .to_owned(),
+                    width: p.get("width").and_then(Value::as_u64).unwrap_or(1280) as u32,
+                    height: p.get("height").and_then(Value::as_u64).unwrap_or(720) as u32,
+                    attached: true,
+                });
+            }
+            let mut attached = Vec::new();
+            for rec in records {
+                let aid = rec.asset_id.clone();
+                if let Some(asset) = state.assets.get_mut(&aid) {
+                    asset.proxy_id = Some(rec.proxy_path.clone());
+                }
+                state.proxies.insert(aid.clone(), rec);
+                attached.push(aid);
             }
             bump_revision(state);
             Ok(ok_revision(state, json!({"attached": attached})))
