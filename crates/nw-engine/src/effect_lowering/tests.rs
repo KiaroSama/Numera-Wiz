@@ -174,6 +174,17 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     );
     assert_eq!(xfade.media_kind, "transition");
 
+    let meter = lower_effect(
+        "nw.audio.analysis.loudness_meter",
+        &BTreeMap::new(),
+        &cpu_policy,
+        1920,
+        1080,
+    )
+    .unwrap();
+    assert_eq!(meter.filter_chain, "ebur128=peak=sample+true");
+    assert_eq!(meter.media_kind, "audio");
+
     let eq = lower_effect(
         "nw.audio.eq.parametric_band",
         &BTreeMap::from([("frequency_hz".into(), 2000.0), ("gain_db".into(), 3.0)]),
