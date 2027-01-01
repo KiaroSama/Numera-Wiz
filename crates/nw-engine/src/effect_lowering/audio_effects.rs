@@ -173,7 +173,12 @@ pub(super) fn lower(
         }
         "nw.audio.cleanup.denoise" => {
             let nr = param(params, "reduction_db", 12.0, 0.0, 48.0);
-            format!("afftdn=nr={}", fmt_num(nr))
+            if nr == 0.0 {
+                // Zero means no denoising; afftdn rejects reduction below 0.01 dB.
+                "anull".to_owned()
+            } else {
+                format!("afftdn=nr={}", fmt_num(nr.max(0.01)))
+            }
         }
 
         // Delay, Reverb & Modulation
