@@ -13,6 +13,9 @@ use std::{
     process::Command,
 };
 
+#[path = "support/loudness_meter.rs"]
+mod loudness_meter;
+
 fn locate_tool(name: &str) -> Option<PathBuf> {
     let suffix = if cfg!(windows) { ".exe" } else { "" };
     let filename = format!("{name}{suffix}");
@@ -563,6 +566,7 @@ fn annex_b_six_families_and_unsupported_capabilities_match_ffmpeg() {
             "wrong code for {unsupported}"
         );
     }
+    loudness_meter::check_passthrough(&ffmpeg, &cpu_policy);
 }
 
 #[test]

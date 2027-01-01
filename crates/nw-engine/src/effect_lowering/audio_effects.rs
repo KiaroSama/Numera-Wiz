@@ -45,9 +45,7 @@ pub(super) fn lower(
         }
 
         // Metering & Transitions & Time & Generate
-        "nw.audio.analysis.loudness_meter" => {
-            "loudnorm=print_format=json:I=-16:TP=-1.5:LRA=11".to_owned()
-        }
+        "nw.audio.analysis.loudness_meter" => "ebur128=peak=sample+true".to_owned(),
         "nw.audio.transition.equal_power" => {
             let d = param(params, "duration_sec", 0.5, 0.05, 10.0);
             format!("acrossfade=d={}:c1=qsin:c2=qsin", fmt_num(d))
