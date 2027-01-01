@@ -16,8 +16,30 @@ export function ExportStudio() {
   const [useHwEncoder, setUseHwEncoder] = useState(true);
   const [useGpuComposite, setUseGpuComposite] = useState(true);
   const [exportAudio, setExportAudio] = useState(true);
+  const [exportPending, setExportPending] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const selectedPreset = EXPORT_PRESETS.find((p) => p.name === presetName) ?? EXPORT_PRESETS[0];
+
+  async function requestExport() {
+    setExportPending(true);
+    setExportError(null);
+    const accepted = await studioCommand("media.export", {
+      fileName,
+      presetName,
+      format: selectedPreset?.format ?? "MP4",
+      location,
+    });
+    setExportPending(false);
+    if (!accepted) {
+      setExportError(
+        "No export job was confirmed by the engine. Check the engine before retrying.",
+      );
+      s.setStatus(`Export unconfirmed: ${fileName}`);
+      return;
+    }
+    s.setStatus(`Export request accepted: ${fileName}`);
+  }
 
   return (
     <main
@@ -212,24 +234,16 @@ export function ExportStudio() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const fmt = selectedPreset?.format ?? "MP4";
-                  s.enqueueExport(fileName, presetName, fmt, location);
-                  void studioCommand("media.export", {
-                    fileName,
-                    presetName,
-                    format: fmt,
-                    location,
-                  });
-                  s.setStatus(`Export started: ${fileName}`);
-                }}
+                disabled={exportPending}
+                onClick={() => void requestExport()}
                 className="cursor-pointer rounded px-4 py-1.5 font-medium text-white"
                 style={{ backgroundColor: "var(--nw-accent)" }}
               >
-                Export
+                {exportPending ? "Requesting…" : "Export"}
               </button>
             </div>
           </div>
+          {exportError ? <p role="alert">{exportError}</p> : null}
         </div>
       </div>
     </main>
