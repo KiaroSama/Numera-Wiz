@@ -157,7 +157,8 @@ pub(super) fn lower(
         }
         "nw.audio.dynamics.limiter" => {
             let limit = param(params, "limit_db", -1.0, -24.0, 0.0);
-            format!("alimiter=limit={}dB", fmt_num(limit))
+            // FFmpeg enables automatic makeup gain by default, undoing the selected ceiling.
+            format!("alimiter=limit={}dB:level=0", fmt_num(limit))
         }
 
         // Cleanup
@@ -218,5 +219,48 @@ pub(super) fn lower(
         }
 
         _ => "anull".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::effect_lowering::lower_effect;
+    use nw_domain::gpu_accel::GpuPolicy;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn hard_limiter_retains_the_selected_sample_peak_ceiling() {
+        let policy = GpuPolicy::default();
+        let default = lower_effect(
+            "nw.audio.dynamics.limiter",
+            &BTreeMap::new(),
+            &policy,
+            1920,
+            1080,
+        )
+        .unwrap();
+        assert_eq!(default.filter_chain, "alimiter=limit=-1dB:level=0");
+        for (requested, expected) in [
+            (-12.0, "-12"),
+            (-24.0, "-24"),
+            (-40.0, "-24"),
+            (0.0, "0"),
+            (3.0, "0"),
+        ] {
+            let got = lower_effect(
+                "nw.audio.dynamics.limiter",
+                &BTreeMap::from([("limit_db".into(), requested)]),
+                &policy,
+                1920,
+                1080,
+            )
+            .unwrap();
+            assert_eq!(
+                got.filter_chain,
+                format!("alimiter=limit={expected}dB:level=0")
+            );
+            assert_eq!(got.media_kind, "audio");
+            assert!(!got.gpu_accelerated);
+        }
     }
 }
