@@ -134,8 +134,8 @@ export async function studioCommand(
     location?: string;
   } = {},
 ): Promise<boolean> {
-  const res = await tauriInvoke<string>("studio_command", { commandId, payload });
-  return res !== null;
+  const res = await tauriInvoke<{ ok: boolean }>("studio_command", { commandId, payload });
+  return res?.ok === true;
 }
 
 export async function savePreferences(prefs: StudioPreferences): Promise<void> {
