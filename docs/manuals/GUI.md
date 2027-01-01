@@ -483,6 +483,10 @@ gate for the selected original track without changing the media.
 Select at least two tracks in the same panel to compare their decoded signals.
 The result groups matching streams by their original indices.
 
+The Effects catalog **Hard Limiter** (`nw.audio.dynamics.limiter`) uses `limit_db`
+as a sample-peak ceiling from -24 to 0 dBFS (default -1 dBFS), without automatic
+makeup gain. It is not a true-peak measurement or loudness normalizer.
+
 Expand **Compare video quality** on the reference file, set its start frame and
 choose **Use stream as reference**. Open the candidate file, set its matching
 start and frame count, and choose its video stream. Each result row identifies
