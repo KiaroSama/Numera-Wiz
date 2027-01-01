@@ -149,6 +149,40 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     .unwrap();
     assert_eq!(geom.filter_chain, "hflip");
 
+    let offset = lower_effect(
+        "nw.video.geometry.wrap_offset",
+        &BTreeMap::from([("offset_x".into(), 8.0), ("offset_y".into(), 12.0)]),
+        &cpu_policy,
+        32,
+        24,
+    )
+    .unwrap();
+    assert_eq!(
+        offset.filter_chain,
+        "scroll=h=0:v=0:hpos=0.2421875000:vpos=0.4895833333"
+    );
+    let identity = lower_effect(
+        "nw.video.geometry.wrap_offset",
+        &BTreeMap::from([("offset_x".into(), 32.0), ("offset_y".into(), 24.0)]),
+        &cpu_policy,
+        32,
+        24,
+    )
+    .unwrap();
+    assert_eq!(
+        identity.filter_chain,
+        "scroll=h=0:v=0:hpos=0.0000000000:vpos=0.0000000000"
+    );
+    let move_effect = lower_effect(
+        "nw.video.motion.move",
+        &BTreeMap::from([("speed".into(), 0.25)]),
+        &cpu_policy,
+        32,
+        24,
+    )
+    .unwrap();
+    assert_eq!(move_effect.filter_chain, "scroll=h=0.25:v=0");
+
     let vr = lower_effect(
         "nw.video.vr.tiny_planet",
         &BTreeMap::new(),

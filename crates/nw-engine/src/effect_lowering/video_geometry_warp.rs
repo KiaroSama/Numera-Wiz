@@ -2,6 +2,19 @@
 use super::{fmt_num, param, param_int};
 use std::collections::BTreeMap;
 
+// The public lowerer clamps both dimensions to 16..=16384 before dispatch.
+// Scroll initializes its source position as (1 - initial_position) * extent
+// in f32, then truncates to an integer. Bias a nonzero offset by a quarter
+// pixel so floating-point rounding cannot shift it one pixel too far.
+fn scroll_position(offset: i64, extent: u32) -> f64 {
+    let wrapped = offset.rem_euclid(i64::from(extent));
+    if wrapped == 0 {
+        0.0
+    } else {
+        (wrapped as f64 - 0.25) / f64::from(extent)
+    }
+}
+
 pub(super) fn lower(
     id: &str,
     params: &BTreeMap<String, f64>,
@@ -67,9 +80,9 @@ pub(super) fn lower(
             let ox = param_int(params, "offset_x", (width / 4) as i64, 0, width as i64);
             let oy = param_int(params, "offset_y", 0, 0, height as i64);
             format!(
-                "scroll=h={}:v={}",
-                fmt_num(ox as f64 / width as f64),
-                fmt_num(oy as f64 / height as f64)
+                "scroll=h=0:v=0:hpos={:.10}:vpos={:.10}",
+                scroll_position(ox, width),
+                scroll_position(oy, height)
             )
         }
         "nw.video.geometry.spherize" => {

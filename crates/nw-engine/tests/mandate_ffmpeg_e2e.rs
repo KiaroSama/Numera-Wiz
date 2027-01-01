@@ -550,6 +550,75 @@ fn annex_b_six_families_and_unsupported_capabilities_match_ffmpeg() {
         }
     }
 
+    // Static wrap offset must shift every frame, not animate a scroll. Raw
+    // grayscale avoids lossy compression or chroma subsampling in this oracle.
+    for (width, height) in [(32_usize, 24_usize), (3840, 16), (16384, 16)] {
+        let frame: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| ((x * 19 + y * 7) % 251) as u8))
+            .collect();
+        let raw_input = dir.path().join("offset_input.gray");
+        fs::write(&raw_input, frame.repeat(3)).expect("write synthetic gray frames");
+        for (x, y) in [
+            (0, 0),
+            (1, 1),
+            (width / 4, height / 3),
+            (width - 1, height - 1),
+            (width, height),
+        ] {
+            let lowered = lower_effect(
+                "nw.video.geometry.wrap_offset",
+                &BTreeMap::from([
+                    ("offset_x".into(), x as f64),
+                    ("offset_y".into(), y as f64),
+                ]),
+                &cpu_policy,
+                width as u32,
+                height as u32,
+            )
+            .unwrap();
+            let raw_output = dir.path().join("offset_output.gray");
+            run_ffmpeg(
+                &ffmpeg,
+                &[
+                    "-f".into(),
+                    "rawvideo".into(),
+                    "-pixel_format".into(),
+                    "gray".into(),
+                    "-video_size".into(),
+                    format!("{width}x{height}"),
+                    "-framerate".into(),
+                    "5".into(),
+                    "-i".into(),
+                    raw_input.to_string_lossy().into_owned(),
+                    "-vf".into(),
+                    lowered.filter_chain,
+                    "-threads".into(),
+                    "1".into(),
+                    "-f".into(),
+                    "rawvideo".into(),
+                    "-pix_fmt".into(),
+                    "gray".into(),
+                    raw_output.to_string_lossy().into_owned(),
+                ],
+                "static wrap offset",
+            );
+            let expected: Vec<u8> = (0..height)
+                .flat_map(|row| {
+                    let frame = &frame;
+                    (0..width).map(move |col| {
+                        frame[((row + height - y) % height) * width
+                            + (col + width - x) % width]
+                    })
+                })
+                .collect();
+            assert_eq!(
+                fs::read(&raw_output).expect("read offset result"),
+                expected.repeat(3),
+                "pixel position or frame count differs at {width}x{height}, offset {x},{y}"
+            );
+        }
+    }
+
     // Unsupported Annex B entries must return structured CAPABILITY_UNAVAILABLE
     for unsupported in [
         "nw.audio.cleanup.dereverb",
