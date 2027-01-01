@@ -118,14 +118,8 @@ pub(super) fn lower(
                 f = fmt_num(freq)
             )
         }
-        "nw.video.motion.grow" => {
-            "zoompan=z='min(zoom+0.002,1.5)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                .to_owned()
-        }
-        "nw.video.motion.shrink" => {
-            "zoompan=z='max(1.5-on*0.002,1.0)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                .to_owned()
-        }
+        "nw.video.motion.grow" => centered_motion_zoom("min(1+in*0.002,1.5)"),
+        "nw.video.motion.shrink" => centered_motion_zoom("max(1.5-in*0.002,1.0)"),
         "nw.video.motion.move" => {
             let speed = param(params, "speed", 0.05, -1.0, 1.0);
             format!("scroll=h={}:v=0", fmt_num(speed))
@@ -287,4 +281,20 @@ pub(super) fn lower(
         }
         _ => "null".to_owned(),
     }
+}
+
+/// Expand the source corners about the center without resampling the video clock or canvas.
+fn centered_motion_zoom(zoom: &str) -> String {
+    // zoompan constructs a new frame clock and raster (25 fps / hd720 by default).
+    // A per-frame perspective transform preserves the incoming frame timestamps and SAR.
+    format!(
+        concat!(
+            "perspective=sense=destination:eval=frame:",
+            "x0='W*(1-{zoom})/2':y0='H*(1-{zoom})/2':",
+            "x1='W*(1+{zoom})/2':y1='H*(1-{zoom})/2':",
+            "x2='W*(1-{zoom})/2':y2='H*(1+{zoom})/2':",
+            "x3='W*(1+{zoom})/2':y3='H*(1+{zoom})/2'"
+        ),
+        zoom = zoom
+    )
 }
