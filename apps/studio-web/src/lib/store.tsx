@@ -237,24 +237,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const setWorkspace = useCallback((w: WorkspacePreset) => {
     setWorkspaceRaw(w);
     setMode("edit");
-    if (w === "color") {
-      setMidTopTab("scopes");
-      setRightTopTab("color");
-      setLeftTopTab("effect_controls");
-    } else if (w === "audio") {
-      setLeftTopTab("audio_mixer");
-      setMidTopTab("program");
-    } else if (w === "captions") {
-      setRightTopTab("text");
-      setMidTopTab("program");
-    } else if (w === "effects") {
-      setLeftBotTab("effects");
-      setLeftTopTab("effect_controls");
-    } else {
-      setLeftTopTab("source");
-      setMidTopTab("program");
-      setRightTopTab("properties");
-    }
+    // Every workspace declares all four panel defaults so switching from another
+    // workspace cannot leave an unrelated inspector or effects browser selected.
+    setLeftTopTab(
+      w === "audio"
+        ? "audio_mixer"
+        : w === "color" || w === "effects"
+          ? "effect_controls"
+          : "source",
+    );
+    setMidTopTab(w === "color" ? "scopes" : "program");
+    setRightTopTab(w === "color" ? "color" : w === "captions" ? "text" : "properties");
+    setLeftBotTab(w === "effects" ? "effects" : "project");
     setStatus(`Workspace: ${w}`);
   }, []);
 
