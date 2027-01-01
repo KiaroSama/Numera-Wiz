@@ -358,6 +358,12 @@
       "ignored": false
     },
     {
+      "path": "crates/nw-engine/src/effect_lowering/tests.rs",
+      "name": "stereo_width_and_expander_lower_narrowing_and_widening_within_ffmpeg_bounds",
+      "kind": "unit",
+      "ignored": false
+    },
+    {
       "path": "crates/nw-engine/src/lib.rs",
       "name": "lowering_distinguishes_current_title_projection_from_a_legacy_raw_name_snapshot",
       "kind": "unit",

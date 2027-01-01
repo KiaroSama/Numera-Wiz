@@ -36,7 +36,13 @@ pub(super) fn lower(
         "nw.audio.channels.swap_stereo" => "pan=stereo|c0=c1|c1=c0".to_owned(),
         "nw.audio.stereo.width" | "nw.audio.stereo.expand_pan" => {
             let width = param(params, "width", 1.5, 0.0, 4.0);
-            format!("stereotools=slev={}", fmt_num(width))
+            // slev cannot reach zero (FFmpeg minimum 0.015625). In LR→LR mode,
+            // base in [-1, 0] scales the side signal by (1 + base), preserving the mid.
+            if width < 1.0 {
+                format!("stereotools=base={}", fmt_num(width - 1.0))
+            } else {
+                format!("stereotools=slev={}", fmt_num(width))
+            }
         }
         "nw.audio.spatial.binaural" => "earwax".to_owned(),
         "nw.audio.spatial.virtual_stereo_pan" => {

@@ -83,6 +83,55 @@ fn all_481_catalog_entries_lower_with_expected_disposition_contracts() {
 }
 
 #[test]
+fn stereo_width_and_expander_lower_narrowing_and_widening_within_ffmpeg_bounds() {
+    let cpu = GpuPolicy {
+        mode: GpuTuningMode::CpuOnly,
+        ..Default::default()
+    };
+    for id in ["nw.audio.stereo.width", "nw.audio.stereo.expand_pan"] {
+        for (width, expected) in [
+            (-1.0, "stereotools=base=-1"),
+            (0.0, "stereotools=base=-1"),
+            (0.00001, "stereotools=base=-1"),
+            (0.005, "stereotools=base=-0.995"),
+            (0.015625, "stereotools=base=-0.9844"),
+            (0.25, "stereotools=base=-0.75"),
+            (0.5, "stereotools=base=-0.5"),
+            (0.99999, "stereotools=base=0"),
+            (1.0, "stereotools=slev=1"),
+            (1.5, "stereotools=slev=1.5"),
+            (4.0, "stereotools=slev=4"),
+            (5.0, "stereotools=slev=4"),
+        ] {
+            let effect = lower_effect(
+                id,
+                &BTreeMap::from([("width".into(), width)]),
+                &cpu,
+                1920,
+                1080,
+            )
+            .unwrap();
+            assert_eq!(effect.filter_chain, expected, "{id}, width={width}");
+            assert_eq!(effect.media_kind, "audio");
+            assert!(!effect.gpu_accelerated);
+        }
+        let default = lower_effect(id, &BTreeMap::new(), &cpu, 1920, 1080).unwrap();
+        assert_eq!(default.filter_chain, "stereotools=slev=1.5");
+        for width in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = lower_effect(
+                id,
+                &BTreeMap::from([("width".into(), width)]),
+                &cpu,
+                1920,
+                1080,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "VALIDATION_ERROR");
+        }
+    }
+}
+
+#[test]
 fn unknown_capability_returns_unknown_command() {
     let err = lower_effect(
         "nw.video.nonexistent.effect",
