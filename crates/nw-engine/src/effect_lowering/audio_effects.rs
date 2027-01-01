@@ -143,13 +143,17 @@ pub(super) fn lower(
             let ratio = param(params, "ratio", 4.0, 1.0, 20.0);
             let attack = param(params, "attack_ms", 10.0, 0.1, 2000.0);
             let release = param(params, "release_ms", 150.0, 1.0, 5000.0);
-            format!(
+            let mut chain = format!(
                 "acompressor=threshold={}dB:ratio={}:attack={}:release={}",
                 fmt_num(threshold),
                 fmt_num(ratio),
                 fmt_num(attack),
                 fmt_num(release)
-            )
+            );
+            if id == "nw.audio.dynamics.compressor_hard_knee" {
+                chain.push_str(":knee=1");
+            }
+            chain
         }
         "nw.audio.dynamics.gate" => {
             let threshold = param(params, "threshold_db", -40.0, -80.0, 0.0);

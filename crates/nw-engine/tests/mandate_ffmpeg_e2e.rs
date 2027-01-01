@@ -499,6 +499,52 @@ fn annex_b_six_families_and_unsupported_capabilities_match_ffmpeg() {
         ..GpuPolicy::default()
     };
 
+    // The dedicated hard-knee compressor must preserve the exact transfer curve.
+    let hard_knee = lower_effect(
+        "nw.audio.dynamics.compressor_hard_knee",
+        &BTreeMap::new(),
+        &cpu_policy,
+        320,
+        180,
+    )
+    .unwrap();
+    let threshold = 10_f64.powf(-18.0 / 20.0);
+    for (index, amplitude) in [0.025_f64, 0.05, 0.1, 0.125, 0.15, 0.2, 0.5]
+        .into_iter()
+        .enumerate()
+    {
+        let out = dir.path().join(format!("hard-knee-{index}.f32"));
+        run_ffmpeg(
+            &ffmpeg,
+            &[
+                "-f".into(),
+                "lavfi".into(),
+                "-i".into(),
+                format!("aevalsrc={amplitude}:s=48000:d=0.5"),
+                "-af".into(),
+                hard_knee.filter_chain.clone(),
+                "-c:a".into(),
+                "pcm_f32le".into(),
+                "-f".into(),
+                "f32le".into(),
+                out.to_string_lossy().into_owned(),
+            ],
+            "hard-knee transfer",
+        );
+        let samples = fs::read(out).expect("read hard-knee PCM");
+        assert_eq!(samples.len(), 24_000 * 4);
+        let last = f32::from_le_bytes(samples[samples.len() - 4..].try_into().unwrap());
+        let expected = if amplitude <= threshold {
+            amplitude
+        } else {
+            threshold * (amplitude / threshold).powf(1.0 / 4.0)
+        };
+        assert!(
+            (f64::from(last) - expected).abs() < 0.00002,
+            "hard-knee amplitude={amplitude}: got {last} expected {expected}"
+        );
+    }
+
     // Representative admitted effects across all 6 families
     let cases = [
         ("nw.audio.eq.bandpass", false),
