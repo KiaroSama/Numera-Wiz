@@ -473,6 +473,13 @@ clips and independently checks Link/Unlink, exact-group Undo/Redo, unchanged
 geometry/source bindings and reopening. It does not qualify mixed registered
 video/audio, full C_M1, decoded preview or the full editor. Broader project editing,
 playback, resources/fault coverage and full version 1 remain required.
+## Stereo width
+
+The Effects catalog **Stereo Width** and **Stereo Expander** share a width
+control from 0 to 4 (default 1.5). Width 0 mixes both stereo channels to their
+mid signal, 1 retains the original stereo image, and values above 1 increase
+the side signal without changing the mid signal.
+
 ## Audio levels
 
 Select a registered file in Stream Cleanup and expand **Audio levels**. Choose
