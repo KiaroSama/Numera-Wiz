@@ -84,6 +84,13 @@ fn dispatch(state: &mut EditorialVisualState, id: &str, params: &Value) -> Resul
             )
         }
         "capture.settings" => {
+            let channel = u32::try_from(
+                opt_u64(params, "channel", u64::from(state.capture_settings.channel)).max(1),
+            )
+            .map_err(|_| {
+                DomainError::new("VALIDATION_ERROR", "Capture channel exceeds the supported range")
+                    .field("channel")
+            })?;
             if let Some(dev) = opt_str(params, "device_id") {
                 state.capture_settings.device_id = dev.to_owned();
             }
@@ -93,8 +100,7 @@ fn dispatch(state: &mut EditorialVisualState, id: &str, params: &Value) -> Resul
             if let Some(rate) = params.get("rate").and_then(Value::as_u64) {
                 state.capture_settings.sample_rate = rate.clamp(8_000, 192_000) as u32;
             }
-            state.capture_settings.channel =
-                opt_u64(params, "channel", u64::from(state.capture_settings.channel)).max(1) as u32;
+            state.capture_settings.channel = channel;
             state.capture_settings.preroll =
                 opt_f64(params, "preroll", state.capture_settings.preroll).max(0.0);
             state.capture_settings.postroll =
@@ -329,5 +335,30 @@ fn dispatch(state: &mut EditorialVisualState, id: &str, params: &Value) -> Resul
             "UNKNOWN_COMMAND",
             format!("Unhandled op: {id}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_channel_overflow_leaves_settings_and_revision_unchanged() {
+        let mut state = EditorialVisualState::default();
+        let before = state.clone();
+        for channel in [u64::from(u32::MAX) + 1, u64::from(u32::MAX) + 2, u64::MAX] {
+            let error = dispatch(
+                &mut state,
+                "capture.settings",
+                &json!({"channel": channel, "device_id": "changed"}),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "VALIDATION_ERROR");
+            assert_eq!(state, before);
+        }
+        dispatch(&mut state, "capture.settings", &json!({"channel": 2})).unwrap();
+        assert_eq!(state.capture_settings.channel, 2);
+        dispatch(&mut state, "capture.settings", &json!({"channel": 0})).unwrap();
+        assert_eq!(state.capture_settings.channel, 1);
     }
 }
