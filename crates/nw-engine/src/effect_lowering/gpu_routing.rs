@@ -283,18 +283,8 @@ fn try_parse_core_op(chain: &str) -> Option<GpuFilterOp> {
             });
         }
     }
-    if let Some(rest) = chain.strip_prefix("boxblur=") {
-        let radius_str = rest.split(':').next()?;
-        let radius = radius_str.parse::<u8>().ok()?;
-        return Some(GpuFilterOp::BoxBlur { radius });
-    }
-    if let Some(rest) = chain.strip_prefix("gblur=sigma=")
-        && !rest.contains(':')
-    {
-        let sigma = rest.parse::<f64>().ok()?;
-        let radius = sigma.round().clamp(1.0, 64.0) as u8;
-        return Some(GpuFilterOp::BoxBlur { radius });
-    }
+    // Box radius and Gaussian sigma are different parameters and kernels.
+    // Preserve the original CPU filter unless the extended path has a compatible GPU filter.
     None
 }
 
@@ -633,6 +623,31 @@ mod tests {
             zero_copy: true,
             ..GpuPolicy::default()
         }
+    }
+
+    #[test]
+    fn blur_routing_preserves_kernel_and_fractional_sigma() {
+        let mut notes = Vec::new();
+        let policy = zero_copy_policy(GpuBackend::Vulkan);
+        let gaussian = route_for_policy("gblur=sigma=0.2", false, &policy, &mut notes);
+        assert!(gaussian.gpu_accelerated);
+        assert_eq!(gaussian.filter_chain, "gblur_vulkan=sigma=0.2");
+
+        let boxed = route_for_policy("boxblur=3:1", false, &policy, &mut notes);
+        assert!(!boxed.gpu_accelerated);
+        assert_eq!(boxed.filter_chain, "boxblur=3:1");
+
+        let available = ["hwupload".to_owned(), "avgblur_vulkan".to_owned()];
+        let fallback = route_with_filters(
+            "gblur=sigma=0.2",
+            false,
+            &policy,
+            GpuBackend::Vulkan,
+            &available,
+            &mut notes,
+        );
+        assert!(!fallback.gpu_accelerated);
+        assert_eq!(fallback.filter_chain, "gblur=sigma=0.2");
     }
 
     #[test]
