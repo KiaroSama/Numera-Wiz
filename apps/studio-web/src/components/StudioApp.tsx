@@ -2,6 +2,7 @@
 
 import React, { Suspense, lazy, useEffect, useState } from "react";
 import { StudioProvider, useStudio } from "@/lib/store";
+import { pairBrowserEngine } from "@/lib/engineProjects";
 import { AudioMeters } from "./AudioMeters";
 import { LeftTopInspector, RightTopInspector } from "./EffectsMixerPanels";
 import { ProgramMonitor } from "./ProgramMonitor";
@@ -90,11 +91,7 @@ function StudioShell() {
       const proof = hash.slice("#pair=".length);
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
       if (proof) {
-        void fetch("/api/v1/pairing/exchange", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ proof }),
-        }).catch(() => undefined);
+        void pairBrowserEngine(proof);
       }
     }
   }, []);
