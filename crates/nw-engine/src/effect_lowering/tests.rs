@@ -274,3 +274,32 @@ fn gpu_routing_upgrades_supported_filters_and_falls_back_cleanly() {
     assert_eq!(cpu.filter_chain, "hflip");
     assert!(cpu.fallback_reason.is_some());
 }
+
+#[test]
+fn grow_and_shrink_preserve_the_input_clock_and_canvas_contract() {
+    let policy = GpuPolicy::default();
+    for (id, zoom) in [
+        ("nw.video.motion.grow", "min(1+in*0.002,1.5)"),
+        ("nw.video.motion.shrink", "max(1.5-in*0.002,1.0)"),
+    ] {
+        let descriptor = lookup(id).unwrap();
+        assert_eq!(descriptor.ffmpeg_filters, "perspective");
+        assert!(!descriptor.gpu_capable);
+        let lowered = lower_effect(id, &BTreeMap::new(), &policy, 64, 48).unwrap();
+        assert!(!lowered.gpu_accelerated);
+        assert_eq!(
+            lowered.filter_chain,
+            format!(
+                concat!(
+                    "perspective=sense=destination:eval=frame:",
+                    "x0='W*(1-{zoom})/2':y0='H*(1-{zoom})/2':",
+                    "x1='W*(1+{zoom})/2':y1='H*(1-{zoom})/2':",
+                    "x2='W*(1-{zoom})/2':y2='H*(1+{zoom})/2':",
+                    "x3='W*(1+{zoom})/2':y3='H*(1+{zoom})/2'"
+                ),
+                zoom = zoom
+            )
+        );
+        assert!(!lowered.filter_chain.contains("zoompan"));
+    }
+}
