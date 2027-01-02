@@ -179,8 +179,14 @@ pub(super) fn lower(
         // Delay, Reverb & Modulation
         "nw.audio.delay.echo" | "nw.audio.delay.colored_echo" | "nw.audio.delay.multitap" => {
             let ms = param_int(params, "delay_ms", 250, 1, 5000);
-            let decay = param(params, "decay", 0.4, 0.0, 0.95);
-            format!("aecho=0.8:0.88:{ms}:{}", fmt_num(decay))
+            let decay = fmt_num(param(params, "decay", 0.4, 0.0, 0.95));
+            // FFmpeg requires a strictly positive decay. A zero after formatting
+            // has no audible repeat, so keep the dry signal and its duration.
+            if decay == "0" {
+                "anull".to_owned()
+            } else {
+                format!("aecho=0.8:0.88:{ms}:{decay}")
+            }
         }
         "nw.audio.reverb.studio" | "nw.audio.reverb.surround" => {
             "aecho=0.8:0.85:60|120|240:0.45|0.3|0.2".to_owned()

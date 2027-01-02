@@ -86,6 +86,8 @@ See [Agent compatibility](../agents/compatibility.md) for the exact `DomainError
 - `effects plan <capability-id> [--param key=value]... [--prefer-gpu] [--width 16..16384] [--height 16..16384]`
 - `effects apply <capability-id> --project <ID> --clip <ID> [--param key=value]... [--prefer-gpu]`
 
+For Delay, Analog Delay, and Multitap Delay, a decay of zero (including values rounded to zero for FFmpeg) passes audio through without a delayed repeat or an added tail. Positive decay values retain the existing echo filter.
+
 Annex B catalog counts: `481` total (`74` native, `348` composed, `28` component, `11` application, `20` documented unsupported, `461` admitted, `234` GPU-capable).
 
 ### `gpu`
