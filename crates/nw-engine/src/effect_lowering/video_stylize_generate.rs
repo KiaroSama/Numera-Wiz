@@ -48,7 +48,7 @@ pub(super) fn lower(
         }
         "nw.video.light.strobe" => {
             let hz = param(params, "frequency", 4.0, 0.5, 30.0);
-            format!("eq=brightness='0.4*gt(sin(2*PI*t*{}),0.7)'", fmt_num(hz))
+            format!("eq=brightness='0.4*gt(sin(2*PI*t*{}),0.7)':eval=frame", fmt_num(hz))
         }
         "nw.video.light.glow"
         | "nw.video.light.alpha_glow"
