@@ -159,6 +159,19 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     .unwrap();
     assert!(vr.filter_chain.contains("v360=e:stereographic"));
 
+    let strobe = lower_effect(
+        "nw.video.light.strobe",
+        &BTreeMap::from([("frequency".into(), 2.0)]),
+        &cpu_policy,
+        16,
+        16,
+    )
+    .unwrap();
+    assert_eq!(
+        strobe.filter_chain,
+        "eq=brightness='0.4*gt(sin(2*PI*t*2),0.7)':eval=frame"
+    );
+
     let xfade = lower_effect(
         "nw.transition.wipe.iris",
         &BTreeMap::from([("duration_sec".into(), 1.0)]),
