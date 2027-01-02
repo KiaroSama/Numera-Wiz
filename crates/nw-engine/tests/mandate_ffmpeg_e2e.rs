@@ -483,6 +483,88 @@ fn mandate_visual_ops_execute_on_real_ffmpeg() {
     );
 }
 
+// Rounded crop and wipe are alpha masks, not opaque fills of retained pixels.
+fn alpha_masks_preserve_source_samples(ffmpeg: &Path, dir: &Path, policy: &GpuPolicy) {
+    let rgb_planes: Vec<u8> = (0..256)
+        .map(|i| 60 + (i / 16) as u8)
+        .chain((0..256).map(|_| 90))
+        .chain((0..256).map(|i| 30 + (i % 16) as u8))
+        .collect();
+    let varying_alpha: Vec<u8> = (0..256).map(|i| [0, 64, 128, 255][i % 4]).collect();
+
+    for (pix_fmt, source_alpha) in [("gbrap", varying_alpha), ("gbrp", vec![255; 256])] {
+        let input = dir.join(format!("alpha-{pix_fmt}.raw"));
+        let mut bytes = rgb_planes.clone();
+        if pix_fmt == "gbrap" {
+            bytes.extend(&source_alpha);
+        }
+        fs::write(&input, bytes).expect("write synthetic planar pixels");
+
+        for (id, parameter, value) in [
+            ("nw.video.mask.rounded_crop", "radius", 0.0),
+            ("nw.video.mask.rounded_crop", "radius", 4.0),
+            ("nw.video.mask.rounded_crop", "radius", 8.0),
+            ("nw.video.mask.linear_wipe", "progress", 0.0),
+            ("nw.video.mask.linear_wipe", "progress", 0.5),
+            ("nw.video.mask.linear_wipe", "progress", 1.0),
+        ] {
+            let lowered = lower_effect(
+                id,
+                &BTreeMap::from([(parameter.into(), value)]),
+                policy,
+                16,
+                16,
+            )
+            .expect("lower alpha mask");
+            let output = dir.join("alpha-mask-output.raw");
+            run_ffmpeg(
+                ffmpeg,
+                &[
+                    "-f".into(),
+                    "rawvideo".into(),
+                    "-pixel_format".into(),
+                    pix_fmt.into(),
+                    "-video_size".into(),
+                    "16x16".into(),
+                    "-i".into(),
+                    input.to_string_lossy().into_owned(),
+                    "-vf".into(),
+                    lowered.filter_chain,
+                    "-frames:v".into(),
+                    "1".into(),
+                    "-pix_fmt".into(),
+                    "gbrap".into(),
+                    "-threads".into(),
+                    "1".into(),
+                    "-f".into(),
+                    "rawvideo".into(),
+                    output.to_string_lossy().into_owned(),
+                ],
+                id,
+            );
+            let mut expected = rgb_planes.clone();
+            for (i, &alpha) in source_alpha.iter().enumerate() {
+                let x = (i % 16) as f64;
+                let y = (i / 16) as f64;
+                let keep = if parameter == "radius" {
+                    ((x - 8.0).abs() - (8.0 - value))
+                        .max(0.0)
+                        .hypot(((y - 8.0).abs() - (8.0 - value)).max(0.0))
+                        <= value
+                } else {
+                    x < 16.0 * value
+                };
+                expected.push(if keep { alpha } else { 0 });
+            }
+            let actual = fs::read(output).expect("read alpha-mask pixels");
+            assert!(
+                actual == expected,
+                "{id} {parameter}={value} ({pix_fmt}) changed retained alpha or RGB"
+            );
+        }
+    }
+}
+
 #[test]
 fn annex_b_six_families_and_unsupported_capabilities_match_ffmpeg() {
     let Some((ffmpeg, ffprobe)) = require_media_tools() else {
@@ -498,6 +580,8 @@ fn annex_b_six_families_and_unsupported_capabilities_match_ffmpeg() {
         decode_hwaccel: false,
         ..GpuPolicy::default()
     };
+
+    alpha_masks_preserve_source_samples(&ffmpeg, dir.path(), &cpu_policy);
 
     // Representative admitted effects across all 6 families
     let cases = [
