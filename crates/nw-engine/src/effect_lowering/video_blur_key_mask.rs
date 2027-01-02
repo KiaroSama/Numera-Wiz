@@ -156,7 +156,7 @@ pub(super) fn lower(
         }
         "nw.video.mask.rounded_crop" => {
             let r = param_int(params, "radius", 32, 0, (width.min(height) / 2) as i64);
-            format!("format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(gt(hypot(max(abs(X-W/2)-(W/2-{r}),0),max(abs(Y-H/2)-(H/2-{r}),0)),{r}),0,255)'")
+            format!("format=gbrap,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(gt(hypot(max(abs(X-W/2)-(W/2-{r}),0),max(abs(Y-H/2)-(H/2-{r}),0)),{r}),0,alpha(X,Y))'")
         }
         "nw.video.mask.edge_feather" => {
             let sigma = param(params, "feather", 4.0, 0.1, 64.0);
@@ -164,7 +164,7 @@ pub(super) fn lower(
         }
         "nw.video.mask.linear_wipe" => {
             let progress = param(params, "progress", 0.5, 0.0, 1.0);
-            format!("format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,W*{p}),255,0)'", p = fmt_num(progress))
+            format!("format=gbrap,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,W*{p}),alpha(X,Y),0)'", p = fmt_num(progress))
         }
         "nw.video.mask.luma_wipe" | "nw.video.mask.track_matte" => "alphamerge".to_owned(),
         "nw.video.mask.block_reveal" => {
