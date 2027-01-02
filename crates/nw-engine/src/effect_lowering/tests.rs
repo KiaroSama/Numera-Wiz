@@ -206,6 +206,36 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     .unwrap();
     assert!(echo.filter_chain.contains("aecho="));
 
+    for id in [
+        "nw.audio.delay.echo",
+        "nw.audio.delay.colored_echo",
+        "nw.audio.delay.multitap",
+    ] {
+        let lower = |params| {
+            lower_effect(id, &params, &GpuPolicy::default(), 1920, 1080)
+                .unwrap()
+                .filter_chain
+        };
+        for decay in [-1.0, -0.0, 0.0, 0.000_01, 0.000_049] {
+            assert_eq!(
+                lower(BTreeMap::from([("decay".into(), decay)])),
+                "anull",
+                "{id}, decay={decay} must not emit an invalid aecho value"
+            );
+        }
+        assert_eq!(lower(BTreeMap::new()), "aecho=0.8:0.88:250:0.4");
+        for (decay, expected) in [(0.000_1, "0.0001"), (0.4, "0.4"), (1.0, "0.95")] {
+            assert_eq!(
+                lower(BTreeMap::from([
+                    ("delay_ms".into(), 317.0),
+                    ("decay".into(), decay),
+                ])),
+                format!("aecho=0.8:0.88:317:{expected}"),
+                "{id}, decay={decay} must preserve the positive delay plan"
+            );
+        }
+    }
+
     let pitch = lower_effect(
         "nw.audio.pitch.shift",
         &BTreeMap::from([("semitones".into(), 12.0)]),
