@@ -128,6 +128,39 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     .unwrap();
     assert_eq!(blur.filter_chain, "gblur=sigma=6");
 
+    // The delogo filter needs one pixel of surrounding context on each side.
+    for (width, height, rect, expected) in [
+        (320, 180, None, "delogo=x=160:y=90:w=16:h=89"),
+        (32, 24, None, "delogo=x=16:y=12:w=15:h=11"),
+        (16, 16, None, "delogo=x=8:y=8:w=7:h=7"),
+        (31, 23, None, "delogo=x=15:y=11:w=15:h=11"),
+        (32, 24, Some([0, 0, 32, 24]), "delogo=x=1:y=1:w=30:h=22"),
+        (32, 24, Some([32, 24, 2, 2]), "delogo=x=29:y=21:w=2:h=2"),
+        (32, 24, Some([20, 12, 20, 20]), "delogo=x=20:y=12:w=11:h=11"),
+        (32, 24, Some([5, 6, 8, 9]), "delogo=x=5:y=6:w=8:h=9"),
+        (32, 24, Some([1, 1, 30, 22]), "delogo=x=1:y=1:w=30:h=22"),
+        (32, 24, Some([29, 21, 2, 2]), "delogo=x=29:y=21:w=2:h=2"),
+    ] {
+        let params = rect
+            .map(|values| {
+                ["x", "y", "w", "h"]
+                    .into_iter()
+                    .zip(values)
+                    .map(|(key, value)| (key.to_owned(), f64::from(value)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let wire = lower_effect(
+            "nw.video.restore.wire_remove",
+            &params,
+            &cpu_policy,
+            width,
+            height,
+        )
+        .unwrap();
+        assert_eq!(wire.filter_chain, expected);
+    }
+
     let key = lower_effect(
         "nw.video.key.advanced_chroma",
         &BTreeMap::from([("similarity".into(), 0.3)]),

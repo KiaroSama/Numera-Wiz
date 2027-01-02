@@ -88,10 +88,11 @@ pub(super) fn lower(
             format!("median=radius={r},hqdn3d=1.5:1.5:3:3")
         }
         "nw.video.restore.wire_remove" => {
-            let x = param_int(params, "x", (width / 2) as i64, 0, width as i64);
-            let y = param_int(params, "y", (height / 2) as i64, 0, height as i64);
-            let w = param_int(params, "w", 16, 2, width as i64);
-            let h = param_int(params, "h", (height / 2) as i64, 2, height as i64);
+            // delogo needs one surrounding pixel on every side for interpolation.
+            let x = param_int(params, "x", (width / 2) as i64, 1, width as i64 - 3);
+            let y = param_int(params, "y", (height / 2) as i64, 1, height as i64 - 3);
+            let w = param_int(params, "w", 16, 2, width as i64 - x - 1);
+            let h = param_int(params, "h", (height / 2) as i64, 2, height as i64 - y - 1);
             format!("delogo=x={x}:y={y}:w={w}:h={h}")
         }
 

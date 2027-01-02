@@ -507,6 +507,7 @@ fn annex_b_six_families_and_unsupported_capabilities_match_ffmpeg() {
         ("nw.video.bounds.expand", true),
         ("nw.video.blur.bilateral", true),
         ("nw.video.analysis.alpha_align", true),
+        ("nw.video.restore.wire_remove", true),
     ];
     for (cap_id, is_video) in cases {
         let lowered = lower_effect(cap_id, &BTreeMap::new(), &cpu_policy, 320, 180)
