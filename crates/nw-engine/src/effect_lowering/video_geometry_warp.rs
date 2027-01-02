@@ -160,7 +160,13 @@ pub(super) fn lower(
         "nw.video.analysis.alpha_align" => "cropdetect=limit=24:round=2:reset=0".to_owned(),
         "nw.video.analysis.auto_reframe" => {
             let nw = (height.saturating_mul(9) / 16).max(16);
-            format!("crop={nw}:{height}:(iw-{nw})/2:0")
+            // Fixed centered portrait crop: crop vertically when the source is narrower.
+            if nw <= width {
+                format!("crop={nw}:{height}:(iw-{nw})/2:0")
+            } else {
+                let nh = width.saturating_mul(16) / 9;
+                format!("crop={width}:{nh}:0:(ih-{nh})/2")
+            }
         }
 
         // Tiling

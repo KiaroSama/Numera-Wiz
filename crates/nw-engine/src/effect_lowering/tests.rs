@@ -159,6 +159,24 @@ fn spot_checks_color_blur_key_geometry_vr_transition_and_audio() {
     .unwrap();
     assert!(vr.filter_chain.contains("v360=e:stereographic"));
 
+    for (width, height, expected) in [
+        (320, 960, "crop=320:568:0:(ih-568)/2"),
+        (16, 64, "crop=16:28:0:(ih-28)/2"),
+        (321, 961, "crop=321:570:0:(ih-570)/2"),
+        (1080, 1920, "crop=1080:1920:(iw-1080)/2:0"),
+        (1920, 1080, "crop=607:1080:(iw-607)/2:0"),
+    ] {
+        let reframe = lower_effect(
+            "nw.video.analysis.auto_reframe",
+            &BTreeMap::new(),
+            &cpu_policy,
+            width,
+            height,
+        )
+        .unwrap();
+        assert_eq!(reframe.filter_chain, expected);
+    }
+
     let xfade = lower_effect(
         "nw.transition.wipe.iris",
         &BTreeMap::from([("duration_sec".into(), 1.0)]),
