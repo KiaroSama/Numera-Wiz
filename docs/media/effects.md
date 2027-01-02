@@ -53,6 +53,8 @@ Catalog discovery and planning run through four shared commands across GUI, Web 
 - Every value must be finite (`!NaN`, `!inf`) with absolute value at most `1_000_000.0` (`MAX_PARAM_ABS_VALUE`).
 - Lowering clamps width and height to `16..=16_384`, strips `\n`, `\r`, and `\0`, and estimates peak working-set memory (`estimated_mem_mib`) to guard against runaway frame buffers.
 
+The Wire Removal capability (`nw.video.restore.wire_remove`) bounds its `delogo` rectangle to the frame interior, leaving one surrounding pixel on every side for interpolation and at least two pixels in each rectangle dimension. Valid interior rectangles are unchanged; the outermost frame pixels cannot be reconstructed by this filter.
+
 ## GPU offload vs. CPU fallback
 
 `crates/nw-engine/src/effect_lowering/gpu_routing.rs` routes video filter chains according to the caller's `GpuPolicy`:
